@@ -1,0 +1,6 @@
+torch
+torchvision
+transformers>=5.0
+opencv-python
+pillow
+numpy
