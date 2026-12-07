@@ -1,5 +1,6 @@
 eclipse-zenoh
 lerobot[feetech]
+matplotlib
 numpy
 opencv-python>=4.8
 pillow

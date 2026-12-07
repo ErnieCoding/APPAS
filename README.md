@@ -11,7 +11,8 @@ all keys start with `appas/`.
 | `localization/` | `tag_tracker.py`, `experiment_gate.py`, `ekf_node.py`: robot pose; `calibrate_robot.py` | laptop |
 | `mapping/` | `parts_mapper.py`: parts on the floor + occupancy grid; floor map and capture tools | laptop |
 | `calibration/` | camera calibration, floor frame, printable targets | laptop |
-| `tools/` | `robot_client.py`: test the robot from the laptop | laptop |
+| `navigation/` | `navigation_node.py`: A* planning + path following; `planner.py` | laptop |
+| `tools/` | `robot_client.py`, `nav_goal.py`, `recorder.py`, `analyze_run.py` | laptop |
 | `common/` | shared Zenoh helpers | both |
 
 ## Laptop
@@ -26,6 +27,20 @@ Start all laptop nodes at once (one Ctrl+C stops them all; `python launch.py -h`
 ```bash
 python launch.py run
 python launch.py run --gate dropouts --period 10 --length 3    # localization experiment
+python launch.py run --record trial_1 --view                  # record the run, show windows
+```
+
+Drive the robot (the robot node must be running on the Beelink):
+
+```bash
+python tools/nav_goal.py part nearest      # stop in front of the nearest part
+python tools/nav_goal.py dock              # back to the dock
+```
+
+Analyse a recorded run (numbers + plots in `data/runs/<trial>/analysis/`):
+
+```bash
+python tools/analyze_run.py trial_1
 ```
 
 Or run each node in its own terminal, from the repo root:

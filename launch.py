@@ -1,6 +1,6 @@
 """Start a group of laptop nodes together; one Ctrl+C stops them all.
 
-    python launch.py run                      everything for a real run
+    python launch.py run                      everything for a real run (incl. navigation)
     python launch.py localization             overhead camera, tag tracker, gate, EKF
     python launch.py calibrate                overhead camera + tag tracker (for calibrate_robot.py)
     python launch.py mapping                  overhead camera + parts mapper
@@ -8,7 +8,9 @@
 Options:
     --gate block | dropouts                   experiment gate mode (default: pass everything)
     --period 10 --length 3                    dropouts: hide the tag 3 s out of every 10 s
-    --view                                    open the tag_tracker and parts_mapper windows
+    --view                                    open the tag_tracker, parts_mapper and navigation windows
+    --record TRIAL                            also record everything to data/runs/TRIAL (analyze_run.py)
+    --robot-radius 0.25 --standoff 0.25       navigation settings (metres)
     --listen tcp/0.0.0.0:7447                 if the robot can't find the laptop automatically
                                               (robot_node then needs --connect tcp/<laptop-ip>:7447)
     --dry-run                                 print the commands without starting anything
@@ -32,9 +34,11 @@ NODES = {
     "gate": "localization/experiment_gate.py",
     "ekf": "localization/ekf_node.py",
     "parts_mapper": "mapping/parts_mapper.py",
+    "navigation": "navigation/navigation_node.py",
+    "recorder": "tools/recorder.py",
 }
 GROUPS = {
-    "run": ["overhead", "tag_tracker", "gate", "ekf", "parts_mapper"],
+    "run": ["overhead", "tag_tracker", "gate", "ekf", "parts_mapper", "navigation"],
     "localization": ["overhead", "tag_tracker", "gate", "ekf"],
     "calibrate": ["overhead", "tag_tracker"],
     "mapping": ["overhead", "parts_mapper"],
@@ -46,12 +50,21 @@ STOP_TIMEOUT_S = 5.0
 def commands(args):
     """[(name, argv)] for the chosen group, in start order."""
     port = args.listen.rsplit(":", 1)[-1] if args.listen else None
+    names = list(GROUPS[args.group])
+    if args.record:                        # right after the camera, so it records from the start
+        names.insert(1, "recorder")
     out = []
-    for i, name in enumerate(GROUPS[args.group]):
+    for i, name in enumerate(names):
         argv = [sys.executable, "-u", str(ROOT / NODES[name])]
+        if name == "recorder":
+            condition = "gate " + (args.gate if args.gate != "dropouts"
+                                   else f"dropouts {args.length:g} s of every {args.period:g} s")
+            argv += ["--trial", args.record, "--condition", condition]
+        if name == "navigation":
+            argv += ["--robot-radius", str(args.robot_radius), "--standoff", str(args.standoff)]
         if name == "gate" and args.gate != "pass":
             argv += ["--mode", args.gate, "--period", str(args.period), "--length", str(args.length)]
-        if args.view and name in ("tag_tracker", "parts_mapper"):
+        if args.view and name in ("tag_tracker", "parts_mapper", "navigation"):
             argv.append("--view")
         if port:      # first node listens for the robot; the rest join it on this machine
             argv += ["--listen", args.listen] if i == 0 else ["--connect", f"tcp/127.0.0.1:{port}"]
@@ -73,6 +86,9 @@ def main():
     p.add_argument("--period", type=float, default=10.0)
     p.add_argument("--length", type=float, default=3.0)
     p.add_argument("--view", action="store_true")
+    p.add_argument("--record", metavar="TRIAL")
+    p.add_argument("--robot-radius", type=float, default=0.25)
+    p.add_argument("--standoff", type=float, default=0.25)
     p.add_argument("--listen", metavar="ENDPOINT")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()

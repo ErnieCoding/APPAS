@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "eclipse-zenoh",
     "lerobot[feetech]",
+    "matplotlib",
     "opencv-python>=4.8",
     "pillow",
     "numpy",
