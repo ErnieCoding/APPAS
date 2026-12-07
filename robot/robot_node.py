@@ -40,6 +40,7 @@ from common import bus  # noqa: E402
 from lerobot.cameras import ColorMode, Cv2Backends, Cv2Rotation  # noqa: E402
 from lerobot.cameras.opencv import OpenCVCameraConfig  # noqa: E402
 from lerobot.robots.lekiwi import LeKiwi, LeKiwiConfig  # noqa: E402
+from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig  # noqa: E402
 from lerobot.utils.constants import HF_LEROBOT_CALIBRATION, ROBOTS  # noqa: E402
 
 WATCHDOG_S = 0.3
@@ -48,19 +49,19 @@ VOLTAGE_PERIOD_S = 2.0
 GRIPPER_SPEED = 100.0        # gripper units (0-100) per second
 
 
-def find_robot_id():
+def find_robot_id(robot_dir="lekiwi"):
     """The robot id is the name of its LeRobot calibration file; use it if there is exactly one."""
-    folder = HF_LEROBOT_CALIBRATION / ROBOTS / "lekiwi"
+    folder = HF_LEROBOT_CALIBRATION / ROBOTS / robot_dir
     ids = sorted(p.stem for p in folder.glob("*.json"))
     if len(ids) != 1:
         raise SystemExit(f"Pass --id: found calibrations {ids or 'none'} in {folder}")
     return ids[0]
 
 
-def motor_name(name):
-    """'shoulder_pan', 'arm_shoulder_pan' or 'arm_shoulder_pan.pos' -> 'arm_shoulder_pan'."""
-    name = name.removesuffix(".pos")
-    return name if name.startswith("arm_") else f"arm_{name}"
+def motor_name(name, arm_only=False):
+    """'shoulder_pan', 'arm_shoulder_pan' or 'arm_shoulder_pan.pos' -> 'arm_shoulder_pan' (or unprefixed if arm_only)."""
+    name = name.removesuffix(".pos").removeprefix("arm_")
+    return name if arm_only else f"arm_{name}"
 
 
 def main():
@@ -70,15 +71,24 @@ def main():
     p.add_argument("--wrist-camera", default="/dev/video2", help="wrist camera device")
     p.add_argument("--rate", type=float, default=30.0, help="control loop rate, Hz")
     p.add_argument("--arm-speed", type=float, default=60.0, help="max arm joint speed, deg/s")
+    p.add_argument("--arm-only", action="store_true", help="SO-101 arm only (no LeKiwi wheel base)")
     bus.add_zenoh_args(p)
     args = p.parse_args()
 
     wrist = OpenCVCameraConfig(index_or_path=pathlib.Path(args.wrist_camera), fps=30, width=640, height=480,
                                fourcc="MJPG", color_mode=ColorMode.BGR, rotation=Cv2Rotation.NO_ROTATION,
                                backend=Cv2Backends.V4L2)   # the default may pick FFmpeg, which can't set size/format
-    cfg = LeKiwiConfig(port=args.port, id=args.id or find_robot_id(), cameras={"wrist": wrist}, use_degrees=True)
-    robot = LeKiwi(cfg)
-    robot.connect()
+    if args.arm_only:
+        rid = args.id or find_robot_id("so_follower")
+        cfg = SO101FollowerConfig(port=args.port, id=rid, cameras={"wrist": wrist}, use_degrees=True)
+        robot = SO101Follower(cfg)
+        arm_motors = list(robot.bus.motors)
+    else:
+        rid = args.id or find_robot_id("lekiwi")
+        cfg = LeKiwiConfig(port=args.port, id=rid, cameras={"wrist": wrist}, use_degrees=True)
+        robot = LeKiwi(cfg)
+        arm_motors = robot.arm_motors
+    robot.connect(calibrate=False) if args.arm_only else robot.connect()
     camera = robot.cameras["wrist"]
     read_frame = getattr(camera, "read_latest", None) or camera.async_read
 
@@ -93,12 +103,12 @@ def main():
 
     def on_arm(sample):
         joints = bus.loads(sample.payload).get("joints", {})
-        target = {motor_name(k): float(v) for k, v in joints.items()}
-        unknown = [k for k in target if k not in robot.arm_motors]
+        target = {motor_name(k, args.arm_only): float(v) for k, v in joints.items()}
+        unknown = [k for k in target if k not in arm_motors]
         if unknown:
             print(f"  cmd/arm: ignoring unknown joints {unknown}")
         with lock:
-            shared["arm_target"].update({k: v for k, v in target.items() if k in robot.arm_motors})
+            shared["arm_target"].update({k: v for k, v in target.items() if k in arm_motors})
 
     def on_snapshot(query):
         try:
@@ -134,17 +144,18 @@ def main():
         while True:
             t = time.time()
             try:
-                pos = robot.bus.sync_read("Present_Position", robot.arm_motors, num_retry=cfg.num_read_retries)
-                vel = robot.bus.sync_read("Present_Velocity", robot.base_motors, num_retry=cfg.num_read_retries)
+                pos = robot.bus.sync_read("Present_Position", arm_motors, num_retry=cfg.num_read_retries)
+                vel = None if args.arm_only else robot.bus.sync_read("Present_Velocity", robot.base_motors, num_retry=cfg.num_read_retries)
             except Exception as e:
                 read_errors += 1
                 print(f"  motor read failed: {e}")
                 time.sleep(period)
                 continue
 
-            body = robot._wheel_raw_to_body(vel["base_left_wheel"], vel["base_back_wheel"], vel["base_right_wheel"])
-            pub_odom.put(bus.dumps({"stamp": t, "vx": body["x.vel"], "vy": body["y.vel"],
-                                    "wz": math.radians(body["theta.vel"])}))
+            if not args.arm_only:
+                body = robot._wheel_raw_to_body(vel["base_left_wheel"], vel["base_back_wheel"], vel["base_right_wheel"])
+                pub_odom.put(bus.dumps({"stamp": t, "vx": body["x.vel"], "vy": body["y.vel"],
+                                        "wz": math.radians(body["theta.vel"])}))
             state = {"stamp": t, "joints": {k.removeprefix("arm_"): v for k, v in pos.items()}}
             pub_arm.put(bus.dumps(state))
 
@@ -154,25 +165,27 @@ def main():
                 target = dict(shared["arm_target"])
 
             # Base: follow the latest command, stop if it is older than the watchdog limit
-            if cmd is not None and t - cmd_t < WATCHDOG_S:
-                vx, vy, wz = cmd
-                robot.bus.sync_write("Goal_Velocity", robot._body_to_wheel_raw(vx, vy, math.degrees(wz)))
-                base_stopped = False
-            elif not base_stopped:
-                robot.stop_base()
-                base_stopped = True
+            if not args.arm_only:
+                if cmd is not None and t - cmd_t < WATCHDOG_S:
+                    vx, vy, wz = cmd
+                    robot.bus.sync_write("Goal_Velocity", robot._body_to_wheel_raw(vx, vy, math.degrees(wz)))
+                    base_stopped = False
+                elif not base_stopped:
+                    robot.stop_base()
+                    base_stopped = True
 
             # Arm: step toward the target, never faster than --arm-speed
             if target:
                 arm_cmd = arm_cmd or dict(pos)
-                step = {m: (GRIPPER_SPEED if m == "arm_gripper" else args.arm_speed) * period for m in target}
+                step = {m: (GRIPPER_SPEED if m.endswith("gripper") else args.arm_speed) * period for m in target}
                 for m, goal in target.items():
                     arm_cmd[m] += max(-step[m], min(step[m], goal - arm_cmd[m]))
                 robot.bus.sync_write("Goal_Position", {m: arm_cmd[m] for m in target})
 
             if t - last_voltage >= VOLTAGE_PERIOD_S:
                 try:
-                    voltage = robot.bus.read("Present_Voltage", "base_left_wheel", normalize=False) / 10.0
+                    v_motor = "shoulder_pan" if args.arm_only else "base_left_wheel"
+                    voltage = robot.bus.read("Present_Voltage", v_motor, normalize=False) / 10.0
                 except Exception:
                     voltage = None
                 last_voltage = t
