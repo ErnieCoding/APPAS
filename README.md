@@ -88,6 +88,17 @@ The robot id is read from the LeRobot calibration file (pass `--id` if there are
 Defaults: motors on `/dev/ttyACM0`, wrist camera on `/dev/video2`; change with `--port` and
 `--wrist-camera`. Ctrl+C stops the base and disconnects.
 
+The arm latches a tracking fault if a joint is at least 12° from its last
+commanded position for 350 ms. The gripper is excluded from detection so it can
+close on objects. On a fault, `robot_node` stops accepting motion targets and
+commands the affected arm's previously commanded motors to hold their measured
+positions without disabling torque. The mobile base is not stopped by this fault.
+Check `appas/robot/status` → `arm_fault` (`joint`, `error_deg`, `hold_sent`).
+`hold_sent` confirms the command was sent, not that the arm is holding safely.
+Clear the obstruction, support the arm before stopping the node (torque may
+release), and restart `robot_node` to clear the latch. This is stall detection,
+not an emergency stop or a guarantee against collisions.
+
 Check it from the laptop:
 
 ```bash

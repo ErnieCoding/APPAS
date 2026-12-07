@@ -14,7 +14,7 @@ Publishes
                             gripper 0-100 (names: shoulder_pan, shoulder_lift, elbow_flex,
                             wrist_flex, wrist_roll, gripper)
   appas/robot/status        {"stamp", "loop_hz", "base_stopped", "cmd_age_s", "voltage_v",
-                            "read_errors"}, twice a second
+                            "read_errors", "arm_fault"}, twice a second
 Subscribes
   appas/cmd/base_vel        {"vx", "vy", "wz"}: m/s and rad/s; the base stops if no command
                             arrives for 0.3 s
@@ -47,6 +47,8 @@ WATCHDOG_S = 0.3
 STATUS_PERIOD_S = 0.5
 VOLTAGE_PERIOD_S = 2.0
 GRIPPER_SPEED = 100.0        # gripper units (0-100) per second
+ARM_STALL_ERROR_DEG = 12.0
+ARM_STALL_TIME_S = 0.35
 
 
 def find_robot_id(robot_dir="lekiwi"):
@@ -62,6 +64,34 @@ def motor_name(name, arm_only=False):
     """'shoulder_pan', 'arm_shoulder_pan' or 'arm_shoulder_pan.pos' -> 'arm_shoulder_pan' (or unprefixed if arm_only)."""
     name = name.removesuffix(".pos").removeprefix("arm_")
     return name if arm_only else f"arm_{name}"
+
+
+class ArmStallGuard:
+    def __init__(self):
+        self.since = {}
+        self.fault = None
+
+    def check(self, commanded, measured, now):
+        if self.fault is not None:
+            return self.fault
+        for motor, goal in commanded.items():
+            # A gripper that stops on an object is behaving as commanded.
+            if motor.endswith("gripper"):
+                continue
+            error = abs(goal - measured[motor])
+            if error < ARM_STALL_ERROR_DEG:
+                self.since.pop(motor, None)
+                continue
+            elapsed = now - self.since.setdefault(motor, now)
+            if elapsed >= ARM_STALL_TIME_S:
+                self.fault = {
+                    "reason": "tracking_error",
+                    "joint": motor.removeprefix("arm_"),
+                    "error_deg": round(error, 2),
+                    "hold_sent": False,
+                }
+                break
+        return self.fault
 
 
 def main():
@@ -140,6 +170,8 @@ def main():
 
     period = 1.0 / args.rate
     arm_cmd = None                  # what the arm is being driven to this loop (rate-limited)
+    last_arm_goal = {}
+    stall = ArmStallGuard()
     base_stopped, read_errors, voltage = True, 0, None
     last_status = last_voltage = 0.0
     loop_times = []
@@ -151,6 +183,8 @@ def main():
                 vel = None if args.arm_only else robot.bus.sync_read("Present_Velocity", robot.base_motors, num_retry=cfg.num_read_retries)
             except Exception as e:
                 read_errors += 1
+                # Failed reads cannot establish sustained tracking error.
+                stall.since.clear()
                 print(f"  motor read failed: {e}")
                 time.sleep(period)
                 continue
@@ -177,13 +211,25 @@ def main():
                     robot.stop_base()
                     base_stopped = True
 
-            # Arm: step toward the target, never faster than --arm-speed
-            if target and not args.no_torque:
+            # Compare feedback to the last command actually sent, not the final target.
+            fault = None if args.no_torque else stall.check(last_arm_goal, pos, time.monotonic())
+            if fault is not None:
+                if not fault["hold_sent"]:
+                    try:
+                        robot.bus.sync_write("Goal_Position", {motor: pos[motor] for motor in last_arm_goal})
+                    except Exception as exc:
+                        print(f"  arm fault: hold write failed, will retry: {exc}", flush=True)
+                    else:
+                        fault["hold_sent"] = True
+                        print(f"  arm fault latched: {fault}; restart required", flush=True)
+            elif target and not args.no_torque:
                 arm_cmd = arm_cmd or dict(pos)
                 step = {m: (GRIPPER_SPEED if m.endswith("gripper") else args.arm_speed) * period for m in target}
                 for m, goal in target.items():
                     arm_cmd[m] += max(-step[m], min(step[m], goal - arm_cmd[m]))
-                robot.bus.sync_write("Goal_Position", {m: arm_cmd[m] for m in target})
+                goal = {motor: arm_cmd[motor] for motor in target}
+                robot.bus.sync_write("Goal_Position", goal)
+                last_arm_goal = goal
 
             if t - last_voltage >= VOLTAGE_PERIOD_S:
                 try:
@@ -196,7 +242,8 @@ def main():
                 hz = len(loop_times) / (loop_times[-1] - loop_times[0]) if len(loop_times) > 1 else 0.0
                 pub_status.put(bus.dumps({"stamp": t, "loop_hz": round(hz, 1), "base_stopped": base_stopped,
                                           "cmd_age_s": None if cmd is None else round(t - cmd_t, 3),
-                                          "voltage_v": voltage, "read_errors": read_errors}))
+                                          "voltage_v": voltage, "read_errors": read_errors,
+                                          "arm_fault": fault}))
                 last_status = t
             loop_times = (loop_times + [t])[-30:]
             time.sleep(max(0.0, period - (time.time() - t)))
