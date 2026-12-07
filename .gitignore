@@ -1,4 +1,6 @@
-__pycache__/
-
 images/
 images_old_*/
+tmp/
+.venv/
+__pycache__/
+*.py[cod]
