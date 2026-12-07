@@ -19,11 +19,16 @@ COLORS = {"screw": (0, 200, 0),             # BGR colors: screw = green
           "hex nut": (255, 100, 0)}         # hex nut = blue-ish
 CONFIDENCE = 0.5                            # how sure SAM 3 must be (0-1). Missing objects? try 0.3. Wrong ones? try 0.7
 MAX_WIDTH = 640                             # shrink camera pictures to this width (less work for drawing masks)
-DEVICE = "auto"                             # "auto" = Mac GPU if possible else CPU. On errors, write "cpu"
+DEVICE = "auto"                             # "auto" = CUDA, Mac GPU (MPS), or CPU. On errors, write "cpu"
 
 # ---------- 3. Choose where the AI runs ----------
 if DEVICE == "auto":                                          # automatic choice?
-    DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"   # Mac GPU if it exists, else CPU
+    if torch.cuda.is_available():                             # prefer NVIDIA CUDA GPU if available
+        DEVICE = "cuda"
+    elif torch.backends.mps.is_available():                   # otherwise Mac GPU if it exists
+        DEVICE = "mps"
+    else:
+        DEVICE = "cpu"                                        # fallback to CPU
 print("Running on:", DEVICE)                                  # show the choice
 
 # ---------- 4. Load the model (first time downloads about 3 GB) ----------

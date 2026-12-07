@@ -18,11 +18,16 @@ PROMPTS = ["screw", "hex nut"]              # the words we ask SAM 3 to look for
 COLORS = {"screw": (0, 200, 0),             # color per word, in BGR order (Blue, Green, Red): screw = green
           "hex nut": (255, 100, 0)}         # hex nut = blue-ish
 CONFIDENCE = 0.5                            # how sure SAM 3 must be (0 to 1). Missing objects? try 0.3. Wrong objects? try 0.7
-DEVICE = "auto"                             # "auto" = use the Mac GPU ("mps") if possible, else "cpu". If you get errors, write "cpu"
+DEVICE = "auto"                             # "auto" = use CUDA ("cuda"), Mac GPU ("mps"), or "cpu". If you get errors, write "cpu"
 
 # ---------- 3. Choose where the AI runs ----------
 if DEVICE == "auto":                                          # if we are allowed to choose automatically...
-    DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"   # ...pick the Mac GPU if it exists, otherwise the CPU
+    if torch.cuda.is_available():                             # ...prefer NVIDIA CUDA GPU if available
+        DEVICE = "cuda"
+    elif torch.backends.mps.is_available():                   # ...otherwise use the Mac GPU if it exists
+        DEVICE = "mps"
+    else:
+        DEVICE = "cpu"                                        # ...fallback to CPU
 print("Running on:", DEVICE)                                  # tell the user what was chosen
 
 # ---------- 4. Load the model (the first time this downloads about 3 GB, so wait) ----------
