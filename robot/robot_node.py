@@ -37,7 +37,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from common import bus  # noqa: E402
 
-from lerobot.cameras import ColorMode, Cv2Rotation  # noqa: E402
+from lerobot.cameras import ColorMode, Cv2Backends, Cv2Rotation  # noqa: E402
 from lerobot.cameras.opencv import OpenCVCameraConfig  # noqa: E402
 from lerobot.robots.lekiwi import LeKiwi, LeKiwiConfig  # noqa: E402
 from lerobot.utils.constants import HF_LEROBOT_CALIBRATION, ROBOTS  # noqa: E402
@@ -74,7 +74,8 @@ def main():
     args = p.parse_args()
 
     wrist = OpenCVCameraConfig(index_or_path=pathlib.Path(args.wrist_camera), fps=30, width=640, height=480,
-                               fourcc="MJPG", color_mode=ColorMode.BGR, rotation=Cv2Rotation.NO_ROTATION)
+                               fourcc="MJPG", color_mode=ColorMode.BGR, rotation=Cv2Rotation.NO_ROTATION,
+                               backend=Cv2Backends.V4L2)   # the default may pick FFmpeg, which can't set size/format
     cfg = LeKiwiConfig(port=args.port, id=args.id or find_robot_id(), cameras={"wrist": wrist}, use_degrees=True)
     robot = LeKiwi(cfg)
     robot.connect()
