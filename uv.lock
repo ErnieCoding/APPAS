@@ -53,7 +53,7 @@ requires-dist = [
     { name = "eclipse-zenoh" },
     { name = "lerobot", extras = ["feetech"] },
     { name = "numpy" },
-    { name = "opencv-python" },
+    { name = "opencv-python", specifier = ">=4.8" },
     { name = "pillow" },
     { name = "torch" },
     { name = "torchvision" },
