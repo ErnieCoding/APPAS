@@ -1,0 +1,82 @@
+# APPAS
+
+Autonomous workshop-floor cleanup: a LeKiwi base with an SO-101 arm picks screws and nuts
+off the floor and sorts them into bins on the robot. Nodes talk over [Zenoh](https://zenoh.io);
+all keys start with `appas/`.
+
+| Folder | What | Runs on |
+|---|---|---|
+| `robot/` | `robot_node.py`: motors, wheel odometry, wrist camera | Beelink |
+| `overhead/` | `overhead_camera.py`: publishes the overhead camera | laptop |
+| `localization/` | `tag_tracker.py`, `experiment_gate.py`, `ekf_node.py`: robot pose; `calibrate_robot.py` | laptop |
+| `mapping/` | `parts_mapper.py`: parts on the floor + occupancy grid; floor map and capture tools | laptop |
+| `calibration/` | camera calibration, floor frame, printable targets | laptop |
+| `tools/` | `robot_client.py`: test the robot from the laptop | laptop |
+| `common/` | shared Zenoh helpers | both |
+
+## Laptop
+
+```bash
+conda activate appas
+pip install -r requirements.txt
+```
+
+Run each node in its own terminal, from the repo root:
+
+```bash
+python overhead/overhead_camera.py
+python localization/tag_tracker.py
+python localization/experiment_gate.py
+python localization/ekf_node.py
+python mapping/parts_mapper.py --view
+```
+
+`experiment_gate.py` passes every tag pose to the EKF by default; `--mode block` gives
+odometry-only runs and `--mode dropouts --period 10 --length 3` hides the tag 3 s out of
+every 10 s (the raw tag poses stay on `loc/tag_pose` as ground truth).
+
+### Robot calibration (once, and after changing the robot)
+
+With `robot_node`, `overhead_camera` and `tag_tracker` running:
+
+```bash
+python localization/calibrate_robot.py set --tag-side 0.075 --tag-height 0.28
+python localization/calibrate_robot.py still
+python localization/calibrate_robot.py spin
+python localization/calibrate_robot.py straight
+python localization/calibrate_robot.py dock
+```
+
+`set` takes your tape measurements (printed black-square side and the tag's height above
+the floor, in metres). Results go to `calibration/robot_geometry.json`; restart
+`tag_tracker` and `ekf_node` afterwards.
+
+## Beelink (robot)
+
+Use the Python environment that already has LeRobot (the one used for `lekiwi_host`):
+
+```bash
+git clone git@github.com:ErnieCoding/APPAS.git
+cd APPAS
+pip install eclipse-zenoh
+python robot/robot_node.py
+```
+
+The robot id is read from the LeRobot calibration file (pass `--id` if there are several).
+Defaults: motors on `/dev/ttyACM0`, wrist camera on `/dev/video2`; change with `--port` and
+`--wrist-camera`. Ctrl+C stops the base and disconnects.
+
+Check it from the laptop:
+
+```bash
+python tools/robot_client.py watch
+python tools/robot_client.py snapshot wrist.jpg
+python tools/robot_client.py drive --vx 0.05 --seconds 1
+```
+
+## Network
+
+Both machines must be on the same network. Nodes find each other automatically. If they
+don't (some networks block multicast), start one laptop node with `--listen tcp/0.0.0.0:7447`
+(e.g. `overhead_camera.py`) and the robot node with `--connect tcp/<laptop-ip>:7447`; the
+other laptop nodes are found through it.

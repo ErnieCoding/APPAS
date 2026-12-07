@@ -1,0 +1,90 @@
+"""Shared Zenoh helpers: session setup, key names and message encoding.
+
+All keys are prefixed "appas/". Payload formats:
+  - JSON messages: UTF-8 JSON              (dumps / loads)
+  - images: JPEG bytes + JSON attachment   (encode_jpeg / decode_jpeg)
+  - grids: raw uint8 cells + JSON attachment (encode_grid / decode_grid)
+Every message carries "stamp": the sender's time.time() when the data was produced.
+
+Nodes on the same network find each other automatically (multicast discovery).
+If your network blocks that, start one laptop node with --listen tcp/0.0.0.0:7447
+and the robot node with --connect tcp/<laptop-ip>:7447; the other nodes are found through it.
+"""
+import json
+
+import cv2
+import numpy as np
+import zenoh
+
+PREFIX = "appas"
+
+
+def key(name):
+    return f"{PREFIX}/{name}"
+
+
+def add_zenoh_args(parser):
+    group = parser.add_argument_group("network (Zenoh)")
+    group.add_argument("--connect", action="append", default=[], metavar="ENDPOINT",
+                       help="peer to connect to, e.g. tcp/192.168.1.20:7447 (repeatable)")
+    group.add_argument("--listen", action="append", default=[], metavar="ENDPOINT",
+                       help="address to accept connections on, e.g. tcp/0.0.0.0:7447 (repeatable)")
+
+
+def open_session(args):
+    conf = zenoh.Config()
+    conf.insert_json5("mode", '"peer"')
+    if args.connect:
+        conf.insert_json5("connect/endpoints", json.dumps(args.connect))
+    if args.listen:
+        conf.insert_json5("listen/endpoints", json.dumps(args.listen))
+    return zenoh.open(conf)
+
+
+def _raw(data):
+    """Plain bytes from Zenoh ZBytes (or bytes)."""
+    return bytes(data.to_bytes()) if hasattr(data, "to_bytes") else bytes(data)
+
+
+def _jsonable(obj):
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, np.generic):
+        return obj.item()
+    raise TypeError(f"not JSON serializable: {type(obj)}")
+
+
+def dumps(obj):
+    return json.dumps(obj, default=_jsonable).encode()
+
+
+def loads(data):
+    return json.loads(_raw(data))
+
+
+def encode_jpeg(frame, quality=90, **meta):
+    """(payload, attachment) for a BGR frame."""
+    ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        raise ValueError("JPEG encoding failed")
+    meta.update(width=frame.shape[1], height=frame.shape[0])
+    return jpeg.tobytes(), dumps(meta)
+
+
+def decode_jpeg(payload, attachment):
+    """(BGR frame, metadata dict) from a sample's payload and attachment."""
+    frame = cv2.imdecode(np.frombuffer(_raw(payload), np.uint8), cv2.IMREAD_COLOR)
+    return frame, (loads(attachment) if attachment is not None else {})
+
+
+def encode_grid(grid, **meta):
+    """(payload, attachment) for a 2D uint8 grid; meta should give origin and resolution."""
+    grid = np.ascontiguousarray(grid, np.uint8)
+    meta.update(rows=grid.shape[0], cols=grid.shape[1])
+    return grid.tobytes(), dumps(meta)
+
+
+def decode_grid(payload, attachment):
+    meta = loads(attachment)
+    grid = np.frombuffer(_raw(payload), np.uint8).reshape(meta["rows"], meta["cols"])
+    return grid, meta

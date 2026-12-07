@@ -9,6 +9,7 @@ dependencies = [
     "opencv-python>=4.8",
     "pillow",
     "numpy",
+    "scipy",
     "torch",
     "torchvision",
     "transformers>=5.0",

@@ -3,6 +3,7 @@ lerobot[feetech]
 numpy
 opencv-python>=4.8
 pillow
+scipy
 torch
 torchvision
 transformers>=5.0
