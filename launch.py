@@ -1,0 +1,129 @@
+"""Start a group of laptop nodes together; one Ctrl+C stops them all.
+
+    python launch.py run                      everything for a real run
+    python launch.py localization             overhead camera, tag tracker, gate, EKF
+    python launch.py calibrate                overhead camera + tag tracker (for calibrate_robot.py)
+    python launch.py mapping                  overhead camera + parts mapper
+
+Options:
+    --gate block | dropouts                   experiment gate mode (default: pass everything)
+    --period 10 --length 3                    dropouts: hide the tag 3 s out of every 10 s
+    --view                                    open the tag_tracker and parts_mapper windows
+    --listen tcp/0.0.0.0:7447                 if the robot can't find the laptop automatically
+                                              (robot_node then needs --connect tcp/<laptop-ip>:7447)
+    --dry-run                                 print the commands without starting anything
+
+Every output line is prefixed with its node's name. If a node exits, the launcher says so
+and keeps the others running. The robot node runs on the Beelink and is started there.
+"""
+import argparse
+import pathlib
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent
+
+NODES = {
+    "overhead": "overhead/overhead_camera.py",
+    "tag_tracker": "localization/tag_tracker.py",
+    "gate": "localization/experiment_gate.py",
+    "ekf": "localization/ekf_node.py",
+    "parts_mapper": "mapping/parts_mapper.py",
+}
+GROUPS = {
+    "run": ["overhead", "tag_tracker", "gate", "ekf", "parts_mapper"],
+    "localization": ["overhead", "tag_tracker", "gate", "ekf"],
+    "calibrate": ["overhead", "tag_tracker"],
+    "mapping": ["overhead", "parts_mapper"],
+}
+COLORS = ["36", "33", "35", "32", "34", "31"]
+STOP_TIMEOUT_S = 5.0
+
+
+def commands(args):
+    """[(name, argv)] for the chosen group, in start order."""
+    port = args.listen.rsplit(":", 1)[-1] if args.listen else None
+    out = []
+    for i, name in enumerate(GROUPS[args.group]):
+        argv = [sys.executable, "-u", str(ROOT / NODES[name])]
+        if name == "gate" and args.gate != "pass":
+            argv += ["--mode", args.gate, "--period", str(args.period), "--length", str(args.length)]
+        if args.view and name in ("tag_tracker", "parts_mapper"):
+            argv.append("--view")
+        if port:      # first node listens for the robot; the rest join it on this machine
+            argv += ["--listen", args.listen] if i == 0 else ["--connect", f"tcp/127.0.0.1:{port}"]
+        out.append((name, argv))
+    return out
+
+
+def pump(name, proc, color, width):
+    """Copy a node's output to ours, line by line, with its name in front."""
+    tag = f"\033[{color}m{name:<{width}}\033[0m" if sys.stdout.isatty() else f"{name:<{width}}"
+    for line in proc.stdout:
+        print(f"{tag} | {line}", end="", flush=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("group", choices=sorted(GROUPS))
+    p.add_argument("--gate", choices=["pass", "block", "dropouts"], default="pass")
+    p.add_argument("--period", type=float, default=10.0)
+    p.add_argument("--length", type=float, default=3.0)
+    p.add_argument("--view", action="store_true")
+    p.add_argument("--listen", metavar="ENDPOINT")
+    p.add_argument("--dry-run", action="store_true")
+    args = p.parse_args()
+
+    cmds = commands(args)
+    if args.dry_run:
+        for name, argv in cmds:
+            print(f"{name}: {' '.join(argv)}")
+        return
+
+    def on_terminate(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, on_terminate)
+
+    width = max(len(n) for n, _ in cmds)
+    procs = {}
+    try:
+        for i, (name, argv) in enumerate(cmds):
+            # own session: the launcher decides when and how each node is stopped
+            proc = subprocess.Popen(argv, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, start_new_session=True)
+            procs[name] = proc
+            threading.Thread(target=pump, args=(name, proc, COLORS[i % len(COLORS)], width), daemon=True).start()
+            time.sleep(0.5)          # the camera publishes before its subscribers start
+        print(f"launch: {', '.join(procs)} running; Ctrl+C to stop all", flush=True)
+        reported = set()
+        while True:
+            for name, proc in procs.items():
+                if proc.poll() is not None and name not in reported:
+                    print(f"launch: {name} exited with code {proc.returncode}", flush=True)
+                    reported.add(name)
+            if len(reported) == len(procs):
+                print("launch: all nodes have exited")
+                return
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        running = [(n, p) for n, p in procs.items() if p.poll() is None]
+        for _, proc in running:
+            proc.send_signal(signal.SIGINT)        # each node's own clean shutdown
+        deadline = time.time() + STOP_TIMEOUT_S
+        for name, proc in running:
+            try:
+                proc.wait(timeout=max(0.1, deadline - time.time()))
+            except subprocess.TimeoutExpired:
+                print(f"launch: {name} did not stop in {STOP_TIMEOUT_S:.0f} s, killing it", flush=True)
+                proc.kill()
+        if running:
+            print("launch: all nodes stopped", flush=True)
+
+
+if __name__ == "__main__":
+    main()

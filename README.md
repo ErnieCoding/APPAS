@@ -21,7 +21,14 @@ conda activate appas
 pip install -r requirements.txt
 ```
 
-Run each node in its own terminal, from the repo root:
+Start all laptop nodes at once (one Ctrl+C stops them all; `python launch.py -h` for options):
+
+```bash
+python launch.py run
+python launch.py run --gate dropouts --period 10 --length 3    # localization experiment
+```
+
+Or run each node in its own terminal, from the repo root:
 
 ```bash
 python overhead/overhead_camera.py
