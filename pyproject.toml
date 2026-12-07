@@ -1,0 +1,15 @@
+[project]
+name = "appas"
+version = "0.1.0"
+description = "APPAS robotics project with LeRobot, Zenoh nodes, and SAM3 segmentation"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "eclipse-zenoh",
+    "lerobot[feetech]",
+    "opencv-python",
+    "pillow",
+    "numpy",
+    "torch",
+    "torchvision",
+    "transformers>=5.0",
+]
