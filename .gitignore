@@ -1,6 +1,7 @@
 images/
 images_old_*/
 tmp/
+models/
 .venv/
 __pycache__/
 *.py[cod]
