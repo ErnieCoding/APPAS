@@ -72,6 +72,7 @@ def main():
     p.add_argument("--rate", type=float, default=30.0, help="control loop rate, Hz")
     p.add_argument("--arm-speed", type=float, default=60.0, help="max arm joint speed, deg/s")
     p.add_argument("--arm-only", action="store_true", help="SO-101 arm only (no LeKiwi wheel base)")
+    p.add_argument("--no-torque", action="store_true", help="disable motor torque after connect (passive state stream)")
     bus.add_zenoh_args(p)
     args = p.parse_args()
 
@@ -89,6 +90,8 @@ def main():
         robot = LeKiwi(cfg)
         arm_motors = robot.arm_motors
     robot.connect(calibrate=False) if args.arm_only else robot.connect()
+    if args.no_torque:
+        robot.bus.disable_torque()
     camera = robot.cameras["wrist"]
     read_frame = getattr(camera, "read_latest", None) or camera.async_read
 
@@ -165,7 +168,7 @@ def main():
                 target = dict(shared["arm_target"])
 
             # Base: follow the latest command, stop if it is older than the watchdog limit
-            if not args.arm_only:
+            if not args.arm_only and not args.no_torque:
                 if cmd is not None and t - cmd_t < WATCHDOG_S:
                     vx, vy, wz = cmd
                     robot.bus.sync_write("Goal_Velocity", robot._body_to_wheel_raw(vx, vy, math.degrees(wz)))
@@ -175,7 +178,7 @@ def main():
                     base_stopped = True
 
             # Arm: step toward the target, never faster than --arm-speed
-            if target:
+            if target and not args.no_torque:
                 arm_cmd = arm_cmd or dict(pos)
                 step = {m: (GRIPPER_SPEED if m.endswith("gripper") else args.arm_speed) * period for m in target}
                 for m, goal in target.items():
