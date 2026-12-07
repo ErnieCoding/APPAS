@@ -31,9 +31,9 @@ FLOOR_MARKER_MM = 120.0    # black square; one cell = 20 mm
 FLOOR_CUT_MM = 160.0
 FLOOR_NAMES = {
     0: "dock corner (world origin)",
-    1: "+x corner (along the long edge from tag 0)",
+    1: "+y corner (along the long edge from tag 0)",
     2: "far corner (diagonal from tag 0)",
-    3: "+y corner (along the short edge from tag 0)",
+    3: "+x corner (along the short edge from tag 0)",
 }
 
 CB_INNER = (9, 6)          # inner corners (cols, rows) -> 10 x 7 squares
@@ -132,9 +132,9 @@ def floor_page(marker_id):
             text(cx, 21, f"Corner: {FLOOR_NAMES[marker_id]}", 4.2),
             text(cx, 27, f"Black square = {FLOOR_MARKER_MM:.0f} mm. Optional: trim on the dashed "
                  f"line ({FLOOR_CUT_MM:.0f} mm).", 3.6),
-            text(cx, 32, "Tape all four tags with the TOP arrow pointing the same way (+y). "
+            text(cx, 32, "Only the tag centre is used, so its rotation does not matter. "
                  "Ticks mark the tag centre.", 3.6),
-            up_arrow(cx, cy - FLOOR_CUT_MM / 2 - 22, "TOP  (+y)"),
+            up_arrow(cx, cy - FLOOR_CUT_MM / 2 - 22, "TOP"),
             dashed_square(cx, cy, FLOOR_CUT_MM),
             center_ticks(cx, cy, FLOOR_CUT_MM),
             marker_svg(marker_id, cx - FLOOR_MARKER_MM / 2, cy - FLOOR_MARKER_MM / 2,
@@ -184,15 +184,11 @@ def main():
             "id": ROBOT_ID,
             "marker_size_m": ROBOT_MARKER_MM / 1000,
             "forward": "marker top edge (+y of the OpenCV marker frame)",
-            "offset_to_base_center_m": None,   # TODO: measure (x forward, y left)
-            "height_above_floor_m": None,      # TODO: measure
         },
         "floor_tags": {
             "ids": FLOOR_IDS,
             "marker_size_m": FLOOR_MARKER_MM / 1000,
-            "orientation": "all tags' top edge points along world +y",
-            "world_frame": "origin = centre of tag 0; +x toward tag 1; +y toward tag 3; z up",
-            "centers_m": {str(i): None for i in FLOOR_IDS},   # TODO: measure on the floor
+            "centers": "see ../floor_frame.json (only tag centres are used)",
         },
         "checkerboard": {"inner_corners": list(CB_INNER), "square_size_m": CB_SQUARE_MM / 1000},
     }

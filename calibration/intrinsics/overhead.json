@@ -1,0 +1,119 @@
+{
+  "camera": "overhead",
+  "date": "2026-12-06T19:53:08",
+  "verdict": "RECAPTURE",
+  "problems": [
+    "image centre is unstable (cx +/- 57 px, cy +/- 56 px between frame subsets)",
+    "focal length is unstable (+/- 69 / 46 px)"
+  ],
+  "notes": [
+    "2 frames tilted more than 60 deg; corners are less accurate there",
+    "image centre is 7% / 33% of the image away from the middle; unusual for a webcam"
+  ],
+  "diagnostics": {
+    "bootstrap_std_px": {
+      "fx": 69.1,
+      "fy": 46.2,
+      "cx": 56.8,
+      "cy": 55.7
+    },
+    "frames_tilted_left_right": 39,
+    "frames_tilted_toward_away": 20,
+    "frames_tilted_over_60deg": 2,
+    "median_tilt_deg": 40.1
+  },
+  "image_size": [
+    1920,
+    1080
+  ],
+  "camera_matrix": [
+    [
+      1928.0056967628136,
+      0.0,
+      1090.3981893994282
+    ],
+    [
+      0.0,
+      1938.310533870726,
+      182.51704225121057
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "dist_coeffs": [
+    0.04001963783715394,
+    -0.09843895382119225,
+    -0.044037843558553134,
+    0.014340398678091686,
+    0.0
+  ],
+  "rms_reprojection_px": 0.5869,
+  "intrinsics_std_px": {
+    "fx": 10.801,
+    "fy": 8.311,
+    "cx": 7.27,
+    "cy": 9.283
+  },
+  "fov_deg": {
+    "horizontal": 52.94,
+    "vertical": 31.13,
+    "diagonal": 59.35
+  },
+  "k3_fixed": true,
+  "n_frames": 41,
+  "rejected_frames": [],
+  "per_frame_rms_px": {
+    "overhead_001.png": 0.607,
+    "overhead_002.png": 0.535,
+    "overhead_003.png": 0.344,
+    "overhead_004.png": 0.61,
+    "overhead_005.png": 0.378,
+    "overhead_006.png": 0.638,
+    "overhead_007.png": 0.708,
+    "overhead_008.png": 0.528,
+    "overhead_009.png": 0.36,
+    "overhead_010.png": 0.513,
+    "overhead_011.png": 0.691,
+    "overhead_012.png": 0.633,
+    "overhead_013.png": 0.693,
+    "overhead_014.png": 0.496,
+    "overhead_015.png": 0.461,
+    "overhead_016.png": 0.51,
+    "overhead_017.png": 0.497,
+    "overhead_018.png": 0.361,
+    "overhead_019.png": 0.486,
+    "overhead_020.png": 0.475,
+    "overhead_021.png": 0.322,
+    "overhead_022.png": 0.337,
+    "overhead_023.png": 0.434,
+    "overhead_024.png": 0.42,
+    "overhead_025.png": 0.645,
+    "overhead_026.png": 0.4,
+    "overhead_027.png": 0.535,
+    "overhead_028.png": 0.686,
+    "overhead_029.png": 0.916,
+    "overhead_030.png": 0.895,
+    "overhead_031.png": 0.958,
+    "overhead_032.png": 0.688,
+    "overhead_033.png": 0.898,
+    "overhead_034.png": 0.363,
+    "overhead_035.png": 0.406,
+    "overhead_036.png": 0.604,
+    "overhead_037.png": 0.455,
+    "overhead_038.png": 0.796,
+    "overhead_039.png": 0.631,
+    "overhead_040.png": 0.658,
+    "overhead_041.png": 0.506
+  },
+  "coverage_cells": "24/24",
+  "checkerboard": {
+    "inner_corners": [
+      9,
+      6
+    ],
+    "square_size_m": 0.025
+  }
+}

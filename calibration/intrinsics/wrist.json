@@ -1,0 +1,114 @@
+{
+  "camera": "wrist",
+  "date": "2026-12-06T19:58:13",
+  "verdict": "OK to use",
+  "problems": [],
+  "notes": [
+    "7 frames tilted more than 60 deg; corners are less accurate there"
+  ],
+  "diagnostics": {
+    "bootstrap_std_px": {
+      "fx": 2.6,
+      "fy": 2.0,
+      "cx": 3.5,
+      "cy": 3.8
+    },
+    "frames_tilted_left_right": 39,
+    "frames_tilted_toward_away": 27,
+    "frames_tilted_over_60deg": 7,
+    "median_tilt_deg": 48.1
+  },
+  "image_size": [
+    640,
+    480
+  ],
+  "camera_matrix": [
+    [
+      332.65983609887064,
+      0.0,
+      357.33131268376843
+    ],
+    [
+      0.0,
+      330.819234891118,
+      224.54543210583478
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "dist_coeffs": [
+    0.03017298296688722,
+    -0.04524707489832453,
+    -0.02073799406362629,
+    0.0036927029435557825,
+    0.0
+  ],
+  "rms_reprojection_px": 0.3518,
+  "intrinsics_std_px": {
+    "fx": 0.718,
+    "fy": 0.528,
+    "cx": 0.714,
+    "cy": 0.7
+  },
+  "fov_deg": {
+    "horizontal": 87.78,
+    "vertical": 71.92,
+    "diagonal": 100.66
+  },
+  "k3_fixed": true,
+  "n_frames": 40,
+  "rejected_frames": [],
+  "per_frame_rms_px": {
+    "wrist_001.png": 0.375,
+    "wrist_002.png": 0.46,
+    "wrist_003.png": 0.599,
+    "wrist_004.png": 0.257,
+    "wrist_005.png": 0.224,
+    "wrist_006.png": 0.244,
+    "wrist_007.png": 0.25,
+    "wrist_008.png": 0.264,
+    "wrist_009.png": 0.189,
+    "wrist_010.png": 0.354,
+    "wrist_011.png": 0.523,
+    "wrist_012.png": 0.412,
+    "wrist_013.png": 0.242,
+    "wrist_014.png": 0.347,
+    "wrist_015.png": 0.499,
+    "wrist_016.png": 0.3,
+    "wrist_017.png": 0.491,
+    "wrist_018.png": 0.25,
+    "wrist_019.png": 0.593,
+    "wrist_020.png": 0.458,
+    "wrist_021.png": 0.357,
+    "wrist_022.png": 0.33,
+    "wrist_023.png": 0.236,
+    "wrist_024.png": 0.236,
+    "wrist_025.png": 0.302,
+    "wrist_026.png": 0.241,
+    "wrist_027.png": 0.234,
+    "wrist_028.png": 0.237,
+    "wrist_029.png": 0.296,
+    "wrist_030.png": 0.266,
+    "wrist_031.png": 0.396,
+    "wrist_032.png": 0.163,
+    "wrist_033.png": 0.292,
+    "wrist_034.png": 0.239,
+    "wrist_035.png": 0.193,
+    "wrist_036.png": 0.436,
+    "wrist_037.png": 0.457,
+    "wrist_038.png": 0.494,
+    "wrist_039.png": 0.318,
+    "wrist_040.png": 0.262
+  },
+  "coverage_cells": "24/24",
+  "checkerboard": {
+    "inner_corners": [
+      9,
+      6
+    ],
+    "square_size_m": 0.025
+  }
+}
