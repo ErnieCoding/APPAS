@@ -3,6 +3,7 @@
 Runs:
   1. `home_calibration.calibrate_home` (resting pose + wrist_roll offset)
   2. `view_calibration.calibrate_view` (viewing pose + wrist camera ArUco check)
+  3. `speed_calibration.calibrate_speed` (tune rapid_pose_transition_speed_deg_s)
 
 Saves `manipulation_calibration/manipulation_calib.json`.
 
@@ -24,6 +25,7 @@ if str(ROOT) not in sys.path:
 from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 from lerobot.utils.constants import HF_LEROBOT_CALIBRATION, ROBOTS
 from manipulation_calibration.home_calibration import calibrate_home
+from manipulation_calibration.speed_calibration import calibrate_speed
 from manipulation_calibration.view_calibration import calibrate_view
 
 OUT_PATH = pathlib.Path(__file__).resolve().parent / "manipulation_calib.json"
@@ -70,6 +72,12 @@ def main() -> None:
             tag_size_m=args.tag_size,
             interactive=True,
         )
+        speed_data = calibrate_speed(
+            robot,
+            cfg.num_read_retries,
+            home_data["home_joints"],
+            view_data["view_joints"],
+        )
     finally:
         robot.disconnect()
 
@@ -81,6 +89,7 @@ def main() -> None:
         "date": datetime.datetime.now().isoformat(timespec="seconds"),
         **home_data,
         **view_data,
+        **speed_data,
     }
     OUT_PATH.write_text(json.dumps(data, indent=2) + "\n")
     print(f"\nSaved {OUT_PATH}")
