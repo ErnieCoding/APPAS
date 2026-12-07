@@ -38,13 +38,14 @@ NODES = {
     "navigation": "navigation/navigation_node.py",
     "recorder": "tools/recorder.py",
     "segmentation": "sam3_segmentation/segmentation_node.py",
+    "manipulation": "manipulation/manipulation_node.py",
 }
 GROUPS = {
     "run": ["overhead", "tag_tracker", "gate", "ekf", "parts_mapper", "navigation"],
     "localization": ["overhead", "tag_tracker", "gate", "ekf"],
     "calibrate": ["overhead", "tag_tracker"],
     "mapping": ["overhead", "parts_mapper"],
-    "manipulation": ["segmentation"],
+    "manipulation": ["segmentation", "manipulation"],
 }
 COLORS = ["36", "33", "35", "32", "34", "31"]
 STOP_TIMEOUT_S = 5.0
