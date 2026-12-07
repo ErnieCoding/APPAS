@@ -4,6 +4,7 @@
     python launch.py localization             overhead camera, tag tracker, gate, EKF
     python launch.py calibrate                overhead camera + tag tracker (for calibrate_robot.py)
     python launch.py mapping                  overhead camera + parts mapper
+    python launch.py manipulation             SAM 3 segmentation node (appas/perception/segment)
 
 Options:
     --gate block | dropouts                   experiment gate mode (default: pass everything)
@@ -36,12 +37,14 @@ NODES = {
     "parts_mapper": "mapping/parts_mapper.py",
     "navigation": "navigation/navigation_node.py",
     "recorder": "tools/recorder.py",
+    "segmentation": "sam3_segmentation/segmentation_node.py",
 }
 GROUPS = {
     "run": ["overhead", "tag_tracker", "gate", "ekf", "parts_mapper", "navigation"],
     "localization": ["overhead", "tag_tracker", "gate", "ekf"],
     "calibrate": ["overhead", "tag_tracker"],
     "mapping": ["overhead", "parts_mapper"],
+    "manipulation": ["segmentation"],
 }
 COLORS = ["36", "33", "35", "32", "34", "31"]
 STOP_TIMEOUT_S = 5.0
@@ -64,7 +67,7 @@ def commands(args):
             argv += ["--robot-radius", str(args.robot_radius), "--standoff", str(args.standoff)]
         if name == "gate" and args.gate != "pass":
             argv += ["--mode", args.gate, "--period", str(args.period), "--length", str(args.length)]
-        if args.view and name in ("tag_tracker", "parts_mapper", "navigation"):
+        if args.view and name in ("tag_tracker", "parts_mapper", "navigation", "segmentation"):
             argv.append("--view")
         if port:      # first node listens for the robot; the rest join it on this machine
             argv += ["--listen", args.listen] if i == 0 else ["--connect", f"tcp/127.0.0.1:{port}"]
