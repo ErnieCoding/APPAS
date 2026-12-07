@@ -6,3 +6,4 @@ models/
 __pycache__/
 *.py[cod]
 data/
+manipulation_calibration/manipulation_calib.json
