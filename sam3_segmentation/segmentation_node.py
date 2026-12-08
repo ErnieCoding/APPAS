@@ -79,18 +79,25 @@ def _mask_geometry(det):
 
 def _format_detection(det):
     geom = _mask_geometry(det)
+    raw_cnts, _ = cv2.findContours(det.mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contours = [
+        cv2.approxPolyDP(c, 1.5, True).reshape(-1, 2).tolist()
+        for c in raw_cnts
+        if cv2.contourArea(c) >= 9
+    ]
     return {
         "label": det.label,
         "score": round(det.score, 4),
         "box": [round(v, 1) for v in det.box],
         "centroid": [round(det.centroid[0], 1), round(det.centroid[1], 1)],
+        "contours": contours,
         **geom,
     }
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--model", default=None, help="SAM 3 model path or Hugging Face ID")
+    p.add_argument("--model", default="sam3", help="SAM model alias ('sam3', 'sam3.1') or path/HF ID")
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
     p.add_argument("--confidence", type=float, default=0.5, help="default detection threshold")
     p.add_argument("--prompts", nargs="+", default=["screw", "hex nut"], help="default text prompts")
@@ -143,6 +150,7 @@ def main():
                     return
                 process_query(query)
             finally:
+                query = None
                 req_queue.task_done()
 
     def on_segment(query):

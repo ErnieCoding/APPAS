@@ -12,10 +12,21 @@ from PIL import Image
 from transformers import Sam3Model, Sam3Processor
 
 DEFAULT_LOCAL_MODEL = Path(__file__).resolve().parent.parent / "models" / "sam3"
+HF_SAM31_CACHE = Path.home() / ".cache" / "huggingface" / "hub" / "models--unsloth--sam3.1" / "snapshots"
 DEFAULT_COLORS: dict[str, tuple[int, int, int]] = {
     "screw": (0, 200, 0),
     "hex nut": (255, 100, 0),
 }
+
+
+def resolve_model_path(model_path: str | Path | None) -> str:
+    """Resolve model alias ('sam3', 'sam3.1') or explicit path/HF ID."""
+    if model_path is None or str(model_path) == "sam3":
+        return str(DEFAULT_LOCAL_MODEL) if DEFAULT_LOCAL_MODEL.exists() else "facebook/sam3"
+    if str(model_path) in ("sam3.1", "unsloth/sam3.1"):
+        snaps = sorted(HF_SAM31_CACHE.glob("*")) if HF_SAM31_CACHE.exists() else []
+        return str(snaps[-1]) if snaps else "unsloth/sam3.1"
+    return str(model_path)
 
 
 @dataclass
@@ -55,19 +66,15 @@ class Sam3Segmenter:
         self.confidence = confidence
         self.mask_threshold = mask_threshold
 
-        if model_path is None:
-            model_path = str(DEFAULT_LOCAL_MODEL) if DEFAULT_LOCAL_MODEL.exists() else "facebook/sam3"
-        else:
-            model_path = str(model_path)
-        self.model_path = model_path
+        self.model_path = resolve_model_path(model_path)
 
         if dtype is None:
             dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
         self.dtype = dtype
 
-        self.model = Sam3Model.from_pretrained(model_path, torch_dtype=dtype).to(self.device)
+        self.model = Sam3Model.from_pretrained(self.model_path, torch_dtype=dtype).to(self.device)
         self.model.eval()
-        self.processor = Sam3Processor.from_pretrained(model_path)
+        self.processor = Sam3Processor.from_pretrained(self.model_path)
         self._text_cache: dict[str, dict[str, torch.Tensor]] = {}
 
     def _get_text_inputs(self, prompt: str) -> dict[str, torch.Tensor]:

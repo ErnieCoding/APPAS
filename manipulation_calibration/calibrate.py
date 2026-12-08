@@ -7,6 +7,9 @@ Images and pose records are archived alongside manipulation_calib.json.
 
 Usage:
     uv run python manipulation_calibration/calibrate.py --port /dev/ttyACM0 --wrist-camera /dev/video0
+
+Afterward, tune & save `grasp_params` (`grasp_z_mm`, `hover_above_grasp_mm`, `left_bias_mm`, `gripper_open`) via:
+    uv run python manipulation_calibration/grasp_calibration.py --standalone
 """
 import argparse
 import datetime

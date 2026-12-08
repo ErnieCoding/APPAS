@@ -23,7 +23,7 @@ DEFAULT_JOINT_BOUNDS_DEGREES: dict[str, tuple[float, float]] = {
     "shoulder_lift": (-100.0, 100.0),
     "elbow_flex": (-95.0, 100.0),
     "wrist_flex": (-95.0, 95.0),
-    "wrist_roll": (-160.0, 160.0),
+    "wrist_roll": (-70.0, 165.0),
 }
 
 _FALLBACK_SEED_DEGREES: dict[str, float] = {

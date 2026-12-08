@@ -27,11 +27,16 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from common import bus
+import zenoh
 
 
 def get_wrist_snapshot(session, timeout=5.0):
     """Query appas/robot/wrist/snapshot and return (frame_bgr, meta)."""
-    for reply in session.get(bus.key("robot/wrist/snapshot"), timeout=timeout):
+    for reply in session.get(
+        bus.key("robot/wrist/snapshot"),
+        consolidation=zenoh.ConsolidationMode.NONE,
+        timeout=timeout,
+    ):
         if reply.ok is not None:
             return bus.decode_jpeg(reply.ok.payload, reply.ok.attachment)
         err = bus.loads(reply.err.payload) if reply.err is not None else {"error": "unknown"}
@@ -43,7 +48,11 @@ def segment_frame(session, frame_bgr, prompts=("screw", "hex nut"), confidence=0
     """Query appas/perception/segment and return the parsed response dict."""
     payload, attachment = bus.encode_jpeg(frame_bgr, 90, prompts=list(prompts), confidence=confidence)
     for reply in session.get(
-        bus.key("perception/segment"), payload=payload, attachment=attachment, timeout=timeout
+        bus.key("perception/segment"),
+        payload=payload,
+        attachment=attachment,
+        consolidation=zenoh.ConsolidationMode.NONE,
+        timeout=timeout,
     ):
         if reply.ok is not None:
             return bus.loads(reply.ok.payload)
