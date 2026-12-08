@@ -26,11 +26,38 @@ if str(ROOT) not in sys.path:
 
 from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 from lerobot.utils.constants import HF_LEROBOT_CALIBRATION, ROBOTS
-from manipulation_calibration.home_calibration import calibrate_home
+from manipulation.kinematics import forward_kinematics
+from manipulation_calibration.home_calibration import calibrate_home, read_joints
 from manipulation_calibration.speed_calibration import calibrate_speed
 from manipulation_calibration.view_calibration import calibrate_view
 
 OUT_PATH = pathlib.Path(__file__).resolve().parent / "manipulation_calib.json"
+
+
+def _prompt_skip(label: str, has_existing: bool) -> bool:
+    hint = "ENTER to calibrate, or 's' + ENTER to skip (keep existing)" if has_existing else "ENTER to calibrate, or 's' + ENTER to skip"
+    return input(f"\n[{label}] Press {hint}: ").strip().lower() == "s"
+
+
+def _calibrate_named_pose(
+    robot: SO101Follower,
+    num_read_retries: int,
+    key: str,
+    label: str,
+    offsets: dict[str, float],
+) -> dict:
+    print(f"\n=== {label} ===")
+    print("Torque OFF. Move the arm over the", label.lower(), "pose.")
+    input("Press ENTER to capture: ")
+    joints = read_joints(robot, num_read_retries)
+    fk = forward_kinematics(joints, joint_offsets_degrees=offsets)
+    tip_xyz = [round(float(v), 4) for v in fk["gripper_tip"][:3, 3]]
+    print("  joints:", joints)
+    print("  gripper_tip xyz (m):", tip_xyz)
+    return {
+        f"{key}_joints": joints,
+        f"{key}_gripper_tip_xyz_m": tip_xyz,
+    }
 
 
 def _find_follower_id() -> str:
@@ -56,12 +83,13 @@ def main() -> None:
         help="ArUco tag square side length in meters (default: 0.035 m / 35 mm)",
     )
     p.add_argument("--redo-intrinsics", action="store_true", help="capture a new checkerboard dataset")
+    p.add_argument("--poses-only", action="store_true", help="only set poses (home, view, bolt bucket, nut bucket) with skip option")
     args = p.parse_args()
 
     robot_id = args.id or _find_follower_id()
     data = json.loads(OUT_PATH.read_text()) if OUT_PATH.exists() else {}
     intr = data.get("wrist_camera_intrinsics", {})
-    if args.redo_intrinsics or intr.get("verdict") != "OK to use":
+    if not args.poses_only and (args.redo_intrinsics or intr.get("verdict") != "OK to use"):
         subprocess.run([sys.executable, str(OUT_PATH.parent / "camera_intrinsics.py"),
                         "--wrist-camera", args.wrist_camera, "--auto", "--fresh"], check=True)
         data = json.loads(OUT_PATH.read_text()) if OUT_PATH.exists() else {}
@@ -73,28 +101,60 @@ def main() -> None:
     robot.connect(calibrate=False)
     robot.bus.disable_torque()
 
+    vis = None
     try:
-        home_data = calibrate_home(robot, cfg.num_read_retries, interactive=True)
-        view_data, vis = calibrate_view(
-            robot,
-            cfg.num_read_retries,
-            home_data["joint_offsets_degrees"],
-            args.wrist_camera,
-            tag_id=args.tag_id,
-            tag_size_m=args.tag_size,
-            interactive=True,
+        if _prompt_skip("Home pose", "home_joints" in data):
+            if "home_joints" not in data:
+                raise SystemExit("Cannot skip Home pose: no existing home_joints saved.")
+            home_data = {
+                "home_joints": data["home_joints"],
+                "joint_offsets_degrees": data.get("joint_offsets_degrees", {}),
+            }
+        else:
+            home_data = calibrate_home(robot, cfg.num_read_retries, interactive=True)
+
+        offsets = home_data["joint_offsets_degrees"]
+        if _prompt_skip("View pose", "view_joints" in data):
+            if "view_joints" not in data:
+                raise SystemExit("Cannot skip View pose: no existing view_joints saved.")
+            view_data = {"view_joints": data["view_joints"]}
+        else:
+            view_data, vis = calibrate_view(
+                robot,
+                cfg.num_read_retries,
+                offsets,
+                args.wrist_camera,
+                tag_id=args.tag_id,
+                tag_size_m=args.tag_size,
+                interactive=True,
+            )
+
+        bolt_data = (
+            {}
+            if _prompt_skip("Bolt bucket pose", "bolt_bucket_joints" in data)
+            else _calibrate_named_pose(robot, cfg.num_read_retries, "bolt_bucket", "Bolt bucket", offsets)
         )
-        speed_data = calibrate_speed(
-            robot,
-            cfg.num_read_retries,
-            home_data["home_joints"],
-            view_data["view_joints"],
+        nut_data = (
+            {}
+            if _prompt_skip("Nut bucket pose", "nut_bucket_joints" in data)
+            else _calibrate_named_pose(robot, cfg.num_read_retries, "nut_bucket", "Nut bucket", offsets)
+        )
+
+        speed_data = (
+            {}
+            if args.poses_only
+            else calibrate_speed(
+                robot,
+                cfg.num_read_retries,
+                home_data["home_joints"],
+                view_data["view_joints"],
+            )
         )
     finally:
         robot.disconnect()
 
     tmp_dir = ROOT / "tmp"
-    if tmp_dir.is_dir():
+    if vis is not None and tmp_dir.is_dir():
         cv2.imwrite(str(tmp_dir / "view_calib_check.jpg"), vis)
 
     data = {
@@ -102,10 +162,14 @@ def main() -> None:
         "date": datetime.datetime.now().isoformat(timespec="seconds"),
         **home_data,
         **view_data,
+        **bolt_data,
+        **nut_data,
         **speed_data,
     }
     OUT_PATH.write_text(json.dumps(data, indent=2) + "\n")
     print(f"\nSaved {OUT_PATH}")
+    if args.poses_only:
+        return
     print("Place the fixed 6x4 GridBoard for hand-eye capture.", flush=True)
     subprocess.run([sys.executable, str(OUT_PATH.parent / "camera_extrinsics.py"),
                     "--id", robot_id, "--port", args.port, "--wrist-camera", args.wrist_camera,

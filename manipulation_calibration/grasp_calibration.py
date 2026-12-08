@@ -23,6 +23,7 @@ from manipulation.grasp_control import GraspControl
 from manipulation.manipulation_node import get_wrist_snapshot
 
 CALIB_PATH = ROOT / 'manipulation_calibration' / 'manipulation_calib.json'
+SPEED_TIERS = (15.0, 30.0, 45.0, 60.0)
 
 
 class GraspWindow:
@@ -40,8 +41,8 @@ class GraspWindow:
         self._live_photo = None
         self._seg_photo = None
         self._all_photo = None
-        self.speed = 15.0
-        self.fast = min(60.0, max(15.0, float(calib.get('rapid_pose_transition_speed_deg_s', 30.0))))
+        self.speed_idx = 0
+        self.speed = SPEED_TIERS[self.speed_idx]
         self.control.set_speed(self.speed)
         box = ttk.Frame(root, padding=12)
         box.pack(fill='both', expand=True)
@@ -55,12 +56,14 @@ class GraspWindow:
             saved_params.get('hover_above_grasp_mm', 35),
             saved_params.get('left_bias_mm', 12),
             saved_params.get('gripper_open', 15),
+            saved_params.get('tilt_deg', 10),
         )
         self.fields = []
         for i, (label, initial) in enumerate((('Grasp height in arm base (mm)', defaults[0]),
                                                 ('Hover above grasp (mm)', defaults[1]),
                                                 ('Left jaw bias (mm)', defaults[2]),
-                                                ('Gripper open (0-100)', defaults[3]))):
+                                                ('Gripper open (0-100)', defaults[3]),
+                                                ('Radial tilt (deg)', defaults[4]))):
             ttk.Label(params, text=label).grid(row=i, column=0, sticky='w')
             entry = ttk.Entry(params, width=9)
             if initial is not None:
@@ -73,6 +76,8 @@ class GraspWindow:
         self.start_button.pack(side='left')
         self.full_button = ttk.Button(row, text='Full run', command=lambda: self.start(full_run=True), takefocus=False)
         self.full_button.pack(side='left', padx=(4, 0))
+        self.loop_button = ttk.Button(row, text='Full loop', command=lambda: self.start(full_run=True, loop=True), takefocus=False)
+        self.loop_button.pack(side='left', padx=(4, 0))
         self.next_button = ttk.Button(row, text='Next step [Space]', command=self.next_step, state='disabled', takefocus=False)
         self.next_button.pack(side='left', padx=6)
         self.toggle_button = ttk.Button(row, command=self.toggle, takefocus=False)
@@ -80,6 +85,8 @@ class GraspWindow:
         self._speed_label()
         self.release_button = ttk.Button(row, text='Release gripper', command=self.release_gripper, takefocus=False)
         self.release_button.pack(side='left', padx=6)
+        self.home_button = ttk.Button(row, text='Home', command=self.go_home, takefocus=False)
+        self.home_button.pack(side='left', padx=4)
         self.reset_button = ttk.Button(row, text='Reset', command=self.reset_state, takefocus=False)
         self.reset_button.pack(side='left', padx=4)
         self.save_button = ttk.Button(row, text='Save calib', command=self.save_calib, takefocus=False)
@@ -157,13 +164,11 @@ class GraspWindow:
         self.log.configure(state='disabled')
 
     def _speed_label(self):
-        if self.speed > 15.0:
-            self.toggle_button.configure(text=f'Slow mode: OFF ({self.speed:g}/30/15)')
-        else:
-            self.toggle_button.configure(text='Slow mode: ON (15 deg/s)')
+        self.toggle_button.configure(text=f'Max speed: {self.speed:g} deg/s')
 
     def toggle(self):
-        self.speed = self.fast if self.speed == 15.0 else 15.0
+        self.speed_idx = (self.speed_idx + 1) % len(SPEED_TIERS)
+        self.speed = SPEED_TIERS[self.speed_idx]
         self.control.set_speed(self.speed)
         self._speed_label()
 
@@ -182,13 +187,39 @@ class GraspWindow:
             open_pos = 15.0
         self.control.release_gripper(open_pos)
 
-    def start(self, full_run=False):
+    def go_home(self):
+        if self.worker is not None or self.closing:
+            return
+        try:
+            open_pos = float(self.fields[3].get())
+        except ValueError:
+            open_pos = 15.0
+        self.control.reset()
+        self.control.set_step_mode(False)
+        self.root.focus_set()
+        self.start_button.configure(state='disabled')
+        self.full_button.configure(state='disabled')
+        self.loop_button.configure(state='disabled')
+        self.home_button.configure(state='disabled')
+        for e in self.fields:
+            e.configure(state='disabled')
+
+        def move():
+            try:
+                self.control.go_home(open_pos)
+            except Exception as exc:
+                self.events.put(f'Home ended: {exc}')
+
+        self.worker = threading.Thread(target=move, name='arm-home')
+        self.worker.start()
+
+    def start(self, full_run=False, loop=False):
         if self.worker is not None or self.closing:
             return
         try:
             vals = [float(e.get()) for e in self.fields]
             grasp_z, hover, left_bias = vals[0] / 1000, vals[1] / 1000, vals[2] / 1000
-            gripper_open = vals[3]
+            gripper_open, tilt_deg = vals[3], vals[4]
             if not all(map(math.isfinite, vals)) or hover <= 0 or not (0.0 <= gripper_open <= 100.0):
                 raise ValueError
         except ValueError:
@@ -199,13 +230,18 @@ class GraspWindow:
         self.root.focus_set()
         self.start_button.configure(state='disabled')
         self.full_button.configure(state='disabled')
+        self.loop_button.configure(state='disabled')
+        self.home_button.configure(state='disabled')
         self.next_button.configure(state='disabled' if full_run else 'normal')
         for e in self.fields:
             e.configure(state='disabled')
 
         def cycle():
             try:
-                self.control.run(grasp_z, hover, left_bias_m=left_bias, gripper_open=gripper_open)
+                if loop:
+                    self.control.run_loop(grasp_z, hover, left_bias_m=left_bias, gripper_open=gripper_open, tilt_deg=tilt_deg)
+                else:
+                    self.control.run(grasp_z, hover, left_bias_m=left_bias, gripper_open=gripper_open, tilt_deg=tilt_deg)
             except Exception as exc:
                 self.events.put(f'Cycle ended: {exc}')
 
@@ -225,6 +261,7 @@ class GraspWindow:
             'hover_above_grasp_mm': vals[1],
             'left_bias_mm': vals[2],
             'gripper_open': vals[3],
+            'tilt_deg': vals[4],
         }
         calib = json.loads(CALIB_PATH.read_text()) if CALIB_PATH.exists() else {}
         calib['grasp_params'] = params
@@ -242,11 +279,12 @@ class GraspWindow:
             saved.get('hover_above_grasp_mm', 35),
             saved.get('left_bias_mm', 12),
             saved.get('gripper_open', 15),
+            saved.get('tilt_deg', 10),
         )
         for e, val in zip(self.fields, vals):
             e.delete(0, 'end')
             e.insert(0, str(val))
-        self.line(f'Restored grasp_params: {dict(zip(("grasp_z_mm", "hover_above_grasp_mm", "left_bias_mm", "gripper_open"), vals))}')
+        self.line(f'Restored grasp_params: {dict(zip(("grasp_z_mm", "hover_above_grasp_mm", "left_bias_mm", "gripper_open", "tilt_deg"), vals))}')
 
     def stop(self):
         if self.worker is not None and self.worker.is_alive():
@@ -269,6 +307,8 @@ class GraspWindow:
         if self.worker is None:
             self.start_button.configure(state='normal')
             self.full_button.configure(state='normal')
+            self.loop_button.configure(state='normal')
+            self.home_button.configure(state='normal')
             self.next_button.configure(state='disabled')
             for e in self.fields:
                 e.configure(state='normal')
@@ -309,6 +349,8 @@ class GraspWindow:
             if not self.closing:
                 self.start_button.configure(state='normal')
                 self.full_button.configure(state='normal')
+                self.loop_button.configure(state='normal')
+                self.home_button.configure(state='normal')
                 self.next_button.configure(state='disabled')
                 for e in self.fields:
                     e.configure(state='normal')

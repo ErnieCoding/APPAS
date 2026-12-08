@@ -15,6 +15,24 @@ from manipulation.manipulation_node import get_wrist_snapshot, segment_frame, se
 GRIPPER_OPEN = 85.0
 GRIPPER_CLOSED = 0.0
 ALL_JOINTS = (*ARM_JOINTS, "gripper")
+
+
+def _approach_vector(tx: float, ty: float, tilt_deg: float) -> tuple[float, float, float]:
+    """Return unit approach vector tilted radially by `tilt_deg` from straight down."""
+    if abs(tilt_deg) < 1e-3 or math.hypot(tx, ty) < 1e-4:
+        return (0.0, 0.0, -1.0)
+    pan = math.atan2(ty, tx)
+    t = math.radians(tilt_deg)
+    return (math.sin(t) * math.cos(pan), math.sin(t) * math.sin(pan), -math.cos(t))
+
+
+class NoTargetsError(RuntimeError):
+    """Raised when segmentation finds no valid elongated target."""
+
+    def __init__(self, stage: str, message: str, bolt_xy: tuple[float, float] | None = None) -> None:
+        super().__init__(message)
+        self.stage = stage
+        self.bolt_xy = bolt_xy
 INSTANCE_PALETTE = (
     (0, 220, 0),
     (255, 160, 0),
@@ -51,6 +69,34 @@ def _pixel_to_plane(
     if s <= 0.0:
         raise RuntimeError(f"Target plane z={z_plane_m:.3f} m lies behind the camera.")
     return origin_base + s * ray_base
+
+
+def _projected_aspect(
+    det: dict,
+    z_plane_m: float,
+    t_bc: np.ndarray,
+    camera_matrix: np.ndarray,
+    dist_coeffs: np.ndarray,
+) -> float:
+    """Project major and minor axes onto `z_plane_m` and return true physical length/width ratio."""
+    cx, cy = float(det["centroid"][0]), float(det["centroid"][1])
+    mx, my = float(det["major_axis"][0]), float(det["major_axis"][1])
+    nx, ny = float(det["minor_axis"][0]), float(det["minor_axis"][1])
+    half_len = 0.5 * float(det.get("length_px", 0.0))
+    half_wid = 0.5 * float(det.get("width_px", 0.0))
+    if half_len <= 0.0 or half_wid <= 0.0:
+        return float(det.get("aspect_ratio", 1.0))
+
+    p_maj0 = _pixel_to_plane(cx - half_len * mx, cy - half_len * my, z_plane_m, t_bc, camera_matrix, dist_coeffs)
+    p_maj1 = _pixel_to_plane(cx + half_len * mx, cy + half_len * my, z_plane_m, t_bc, camera_matrix, dist_coeffs)
+    p_min0 = _pixel_to_plane(cx - half_wid * nx, cy - half_wid * ny, z_plane_m, t_bc, camera_matrix, dist_coeffs)
+    p_min1 = _pixel_to_plane(cx + half_wid * nx, cy + half_wid * ny, z_plane_m, t_bc, camera_matrix, dist_coeffs)
+
+    len_m = float(np.linalg.norm(p_maj1[:2] - p_maj0[:2]))
+    wid_m = float(np.linalg.norm(p_min1[:2] - p_min0[:2]))
+    if min(len_m, wid_m) <= 1e-6:
+        return float(det.get("aspect_ratio", 1.0))
+    return max(len_m, wid_m) / min(len_m, wid_m)
 
 
 def _annotate_segmentation(
@@ -172,6 +218,7 @@ class GraspControl:
         self._step_event = threading.Event()
         self._step_mode = False
         self._speed_deg_s = 15.0
+        self._deprioritized_xy: list[tuple[float, float]] = []
         self._arm_state: dict[str, float] | None = None
         self._state_event = threading.Event()
 
@@ -206,6 +253,7 @@ class GraspControl:
     def reset(self) -> None:
         self._stop_event.clear()
         self._step_event.clear()
+        self._deprioritized_xy.clear()
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -223,6 +271,10 @@ class GraspControl:
     def release_gripper(self, open_pos: float = GRIPPER_OPEN) -> None:
         send_arm_goal(self._pub_arm, {"gripper": float(open_pos)})
         self.emit(f"Gripper opened ({float(open_pos):g})")
+
+    def go_home(self, open_pos: float = GRIPPER_OPEN) -> None:
+        home_open = {**{k: float(self.calib["home_joints"][k]) for k in ARM_JOINTS}, "gripper": float(open_pos)}
+        self._move_to(home_open, "Home pose (gripper open)")
 
     def _check_stop(self) -> None:
         if self._stop_event.is_set():
@@ -302,6 +354,9 @@ class GraspControl:
         min_aspect: float = 1.3,
         anchor_xy: tuple[float, float] | None = None,
         max_anchor_dist_m: float = 0.045,
+        deprioritized_xy: list[tuple[float, float]] | None = None,
+        deprioritize_radius_m: float = 0.045,
+        tilt_deg: float = 10.0,
     ):
         self.emit(f"[{stage}] Capturing wrist snapshot & segmenting...")
         frame, snap_meta = get_wrist_snapshot(self.session)
@@ -310,34 +365,69 @@ class GraspControl:
         self._check_stop()
 
         raw_detections = seg.get("detections", [])
-        detections = [d for d in raw_detections if float(d.get("aspect_ratio", 1.0)) >= min_aspect]
-        if len(detections) < len(raw_detections):
-            self.emit(f"[{stage}] Filtered out {len(raw_detections) - len(detections)} round detection(s) (aspect < {min_aspect})")
+        snap_joints = snap_meta.get("joints") or self._get_joints()
+        fk = forward_kinematics(snap_joints)
+        t_bc = fk["wrist_camera"]
+
+        detections = []
+        skipped = []
+        w, h = frame.shape[1], frame.shape[0]
+        margin = 6.0
+        for d in raw_detections:
+            x1, y1, x2, y2 = (float(v) for v in d["box"])
+            if x1 < margin or y1 < margin or x2 > w - margin or y2 > h - margin:
+                skipped.append("edge")
+                continue
+            proj_aspect = _projected_aspect(d, z_plane, t_bc, self._camera_matrix, self._dist_coeffs)
+            if proj_aspect >= min_aspect:
+                detections.append(d)
+            else:
+                skipped.append(f"proj_aspect={proj_aspect:.2f}")
+
+        if skipped:
+            self.emit(f"[{stage}] Filtered {len(skipped)} round detection(s): {'; '.join(skipped)}")
         if not detections:
             if self.on_all_vis is not None:
                 self.on_all_vis(_annotate_all_detections(frame, raw_detections))
             if self.on_vis is not None:
                 vis = _annotate_all_detections(frame, raw_detections) if raw_detections else frame.copy()
-                msg = f"[{stage}] All {len(raw_detections)} filtered (aspect < {min_aspect})" if raw_detections else f"[{stage}] 0 detections"
+                msg = f"[{stage}] All {len(raw_detections)} filtered (proj_aspect < {min_aspect})" if raw_detections else f"[{stage}] 0 detections"
                 cv2.rectangle(vis, (0, 0), (vis.shape[1], 28), (0, 0, 0), -1)
-                cv2.putText(vis, msg, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 140, 255), 1, cv2.LINE_AA)
+                cv2.putText(vis, msg, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 140, 255), 1, cv2.LINE_AA)
                 self.on_vis(vis)
-            raise RuntimeError(f"[{stage}] No elongated bolt/screw detected")
-
-        snap_joints = snap_meta.get("joints") or self._get_joints()
-        fk = forward_kinematics(snap_joints)
-        t_bc = fk["wrist_camera"]
+            raise NoTargetsError(stage, f"[{stage}] No elongated bolt/screw detected", bolt_xy=anchor_xy)
 
         if anchor_xy is not None:
             near = []
             for d in detections:
                 px = _pixel_to_plane(float(d["centroid"][0]), float(d["centroid"][1]), z_plane, t_bc, self._camera_matrix, self._dist_coeffs)
-                if math.hypot(float(px[0]) - anchor_xy[0], float(px[1]) - anchor_xy[1]) <= max_anchor_dist_m:
-                    near.append(d)
-            if near:
-                detections = near
-
-        det = max(detections, key=lambda d: float(d.get("score", 0.0)))
+                dist_m = math.hypot(float(px[0]) - anchor_xy[0], float(px[1]) - anchor_xy[1])
+                if dist_m <= max_anchor_dist_m:
+                    near.append((dist_m, d))
+            if not near:
+                if self.on_all_vis is not None:
+                    self.on_all_vis(_annotate_all_detections(frame, raw_detections))
+                if self.on_vis is not None:
+                    vis = _annotate_all_detections(frame, raw_detections)
+                    cv2.rectangle(vis, (0, 0), (vis.shape[1], 28), (0, 0, 0), -1)
+                    cv2.putText(vis, f"[{stage}] Target lost (>{max_anchor_dist_m*100:.1f}cm)", (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 140, 255), 1, cv2.LINE_AA)
+                    self.on_vis(vis)
+                raise NoTargetsError(stage, f"[{stage}] Target bolt lost (none within {max_anchor_dist_m*100:.1f}cm)", bolt_xy=anchor_xy)
+            _, det = min(near, key=lambda item: item[0])
+        else:
+            if deprioritized_xy:
+                fresh = []
+                for d in detections:
+                    px = _pixel_to_plane(float(d["centroid"][0]), float(d["centroid"][1]), z_plane, t_bc, self._camera_matrix, self._dist_coeffs)
+                    if all(math.hypot(float(px[0]) - dx, float(px[1]) - dy) > deprioritize_radius_m for dx, dy in deprioritized_xy):
+                        fresh.append(d)
+                if fresh:
+                    detections = fresh
+                else:
+                    self.emit(f"[{stage}] Only deprioritized area(s) remain; resetting deprioritized list.")
+                    deprioritized_xy.clear()
+                    raise NoTargetsError(stage, f"[{stage}] Only deprioritized false-alarm area(s) remain")
+            det = max(detections, key=lambda d: float(d.get("score", 0.0)))
         cx, cy = float(det["centroid"][0]), float(det["centroid"][1])
         mx, my = float(det["major_axis"][0]), float(det["major_axis"][1])
         self.emit(
@@ -355,33 +445,43 @@ class GraspControl:
         cur_yaw_deg = math.degrees(math.atan2(tip_x_xy[1], tip_x_xy[0]))
         cand_a = _wrap_deg(bolt_yaw_deg + 90.0)
         cand_b = _wrap_deg(bolt_yaw_deg - 90.0)
-        grasp_yaw_deg = cand_a if abs(_wrap_deg(cand_a - cur_yaw_deg)) <= abs(_wrap_deg(cand_b - cur_yaw_deg)) else cand_b
+        if abs(tilt_deg) >= 1.0 and math.hypot(float(p0[0]), float(p0[1])) > 1e-4:
+            outward_yaw = math.degrees(math.atan2(float(p0[1]), float(p0[0])))
+            ordered_yaws = sorted((cand_a, cand_b), key=lambda y: abs(_wrap_deg(y - outward_yaw)))
+        else:
+            ordered_yaws = sorted((cand_a, cand_b), key=lambda y: abs(_wrap_deg(y - cur_yaw_deg)))
 
-        # Shift gripper_tip toward -X_tip (fixed-left-finger side) so the open jaw gap lands on the bolt.
-        yaw_rad = math.radians(grasp_yaw_deg)
-        tx = float(p0[0]) - left_bias_m * math.cos(yaw_rad)
-        ty = float(p0[1]) - left_bias_m * math.sin(yaw_rad)
+        approach_dir = _approach_vector(float(p0[0]), float(p0[1]), tilt_deg)
+        ik_hover = ik_grasp = None
+        grasp_yaw_deg = ordered_yaws[0]
+        tx = ty = 0.0
+        for cand_yaw in ordered_yaws:
+            yaw_rad = math.radians(cand_yaw)
+            cx_t = float(p0[0]) - left_bias_m * math.cos(yaw_rad)
+            cy_t = float(p0[1]) - left_bias_m * math.sin(yaw_rad)
+            h_try = solve_ik((cx_t, cy_t, z_plane + hover_above_grasp_m), approach_direction=approach_dir, grasp_yaw_degrees=cand_yaw, initial_joints=snap_joints)
+            if not h_try.success:
+                continue
+            g_try = solve_ik((cx_t, cy_t, z_plane), approach_direction=approach_dir, grasp_yaw_degrees=cand_yaw, initial_joints=h_try.joints)
+            if g_try.success:
+                grasp_yaw_deg, tx, ty, ik_hover, ik_grasp = cand_yaw, cx_t, cy_t, h_try, g_try
+                break
+
+        if ik_hover is None or ik_grasp is None:
+            raise RuntimeError(f"[{stage}] Hover/Grasp IK failed for both perpendicular yaws")
+
         grasp_xyz = (tx, ty, z_plane)
-        hover_xyz = (tx, ty, z_plane + hover_above_grasp_m)
         if self.on_vis is not None:
             self.on_vis(_annotate_segmentation(frame, raw_detections, det, grasp_xyz, bolt_yaw_deg, grasp_yaw_deg, stage=stage))
         if self.on_all_vis is not None:
             self.on_all_vis(_annotate_all_detections(frame, raw_detections))
         self.emit(
             f"[{stage}] Target xyz=({tx*100:.1f}, {ty*100:.1f}, {z_plane*100:.1f}) cm "
-            f"(left_bias={left_bias_m*1000:.1f}mm), bolt={bolt_yaw_deg:.1f}d -> jaw={grasp_yaw_deg:.1f}d"
+            f"(left_bias={left_bias_m*1000:.1f}mm, tilt={tilt_deg:g}d), bolt={bolt_yaw_deg:.1f}d -> jaw={grasp_yaw_deg:.1f}d"
         )
+        return ik_hover, ik_grasp, (float(p0[0]), float(p0[1])), str(det.get("label", "screw"))
 
-        ik_hover = solve_ik(hover_xyz, approach_direction=(0.0, 0.0, -1.0), grasp_yaw_degrees=grasp_yaw_deg, initial_joints=snap_joints)
-        if not ik_hover.success:
-            raise RuntimeError(f"[{stage}] Hover IK failed (pos_err={ik_hover.position_error_meters*1000:.1f}mm, ang_err={ik_hover.approach_error_degrees:.1f}deg)")
-
-        ik_grasp = solve_ik(grasp_xyz, approach_direction=(0.0, 0.0, -1.0), grasp_yaw_degrees=grasp_yaw_deg, initial_joints=ik_hover.joints)
-        if not ik_grasp.success:
-            raise RuntimeError(f"[{stage}] Grasp IK failed (pos_err={ik_grasp.position_error_meters*1000:.1f}mm, ang_err={ik_grasp.approach_error_degrees:.1f}deg)")
-        return ik_hover, ik_grasp, (float(p0[0]), float(p0[1]))
-
-    def _verify_after_lift(self, min_stall_pos: float = 2.5) -> bool:
+    def _verify_after_lift(self, min_stall_pos: float = 0.8) -> bool:
         """Check after lifting whether the gripper stalled above 0 (holding the bolt)."""
         cur = self._get_joints()
         grip = float(cur.get("gripper", 0.0))
@@ -398,11 +498,15 @@ class GraspControl:
         hover_above_grasp_m: float,
         left_bias_m: float = 0.012,
         gripper_open: float = GRIPPER_OPEN,
-    ) -> None:
+        return_home_on_fail: bool = True,
+        go_home_first: bool = True,
+        deprioritized_xy: list[tuple[float, float]] | None = None,
+        tilt_deg: float = 10.0,
+    ) -> bool:
         self._check_stop()
         home_open = {**{k: float(self.calib["home_joints"][k]) for k in ARM_JOINTS}, "gripper": gripper_open}
         cur = self._get_joints()
-        if max(abs(cur.get(k, home_open[k]) - home_open[k]) for k in ARM_JOINTS) > 3.0:
+        if go_home_first and max(abs(cur.get(k, home_open[k]) - home_open[k]) for k in ARM_JOINTS) > 3.0:
             self._wait_step("Move to home pose")
             self._move_to(home_open, "Home pose (gripper open)")
 
@@ -414,15 +518,31 @@ class GraspControl:
         self._sleep(1.0)
 
         z_plane = grasp_z_m
-        ik_hover, _, bolt_xy = self._plan_from_snapshot(z_plane, hover_above_grasp_m, left_bias_m, stage="view")
+        ik_hover, _, bolt_xy, target_label = self._plan_from_snapshot(
+            z_plane,
+            hover_above_grasp_m,
+            left_bias_m,
+            stage="view",
+            min_aspect=1.3,
+            deprioritized_xy=deprioritized_xy,
+            tilt_deg=tilt_deg,
+        )
 
         self._wait_step("Move to hover above bolt")
         self._move_to({**ik_hover.joints, "gripper": gripper_open}, "Hover above bolt", max_speed=30.0)
         self._sleep(0.5)
 
         for refine_idx in range(1, 6):
-            ik_hover2, ik_grasp, bolt_xy2 = self._plan_from_snapshot(
-                z_plane, hover_above_grasp_m, left_bias_m, stage=f"hover-{refine_idx}", anchor_xy=bolt_xy
+            anchor_tol = 0.06 if refine_idx == 1 else 0.035
+            ik_hover2, ik_grasp, bolt_xy2, target_label = self._plan_from_snapshot(
+                z_plane,
+                hover_above_grasp_m,
+                left_bias_m,
+                stage=f"hover-{refine_idx}",
+                min_aspect=1.3,
+                anchor_xy=bolt_xy,
+                max_anchor_dist_m=anchor_tol,
+                tilt_deg=tilt_deg,
             )
             xy_shift_mm = math.hypot(bolt_xy2[0] - bolt_xy[0], bolt_xy2[1] - bolt_xy[1]) * 1000.0
             joint_delta = max(abs(ik_hover2.joints[k] - ik_hover.joints[k]) for k in ARM_JOINTS)
@@ -447,9 +567,86 @@ class GraspControl:
         self._move_to({**ik_hover.joints, "gripper": GRIPPER_CLOSED}, "Lift up", max_speed=15.0)
         self._sleep(0.3)
 
-        self._verify_after_lift()
+        grasped = self._verify_after_lift()
+
+        if not grasped:
+            if return_home_on_fail:
+                self._wait_step("Return home")
+                self._move_to(home_open, "Return home")
+            else:
+                self._move_to({**ik_hover.joints, "gripper": gripper_open}, "Open gripper (retrying from view)", max_speed=30.0)
+            self.emit("[drop] Grasp failed — skipping bucket transfer.")
+            return False
 
         self._wait_step("Return home")
         home_joints = {**{k: float(self.calib["home_joints"][k]) for k in ARM_JOINTS}, "gripper": GRIPPER_CLOSED}
         self._move_to(home_joints, "Return home")
+
+        bucket_key = "nut_bucket_joints" if "nut" in target_label.lower() else "bolt_bucket_joints"
+        bucket_name = "nut bucket" if bucket_key == "nut_bucket_joints" else "bolt bucket"
+        if bucket_key in self.calib:
+            bucket_closed = {**{k: float(self.calib[bucket_key][k]) for k in ARM_JOINTS}, "gripper": GRIPPER_CLOSED}
+            self._wait_step(f"Transfer to {bucket_name}")
+            self._move_to(bucket_closed, f"Transfer to {bucket_name}")
+
+            self._wait_step(f"Release gripper at {bucket_name}")
+            bucket_open = {**{k: float(self.calib[bucket_key][k]) for k in ARM_JOINTS}, "gripper": gripper_open}
+            self._move_to(bucket_open, f"Release gripper at {bucket_name}", max_speed=15.0)
+
+            self._wait_step("Return home (after drop)")
+            self._move_to(home_open, "Return home (after drop)")
+        else:
+            self.emit(f"[drop] {bucket_key} not calibrated; skipping bucket transfer.")
         self.emit("Grasp cycle complete.")
+        return True
+
+    def run_loop(
+        self,
+        grasp_z_m: float,
+        hover_above_grasp_m: float,
+        left_bias_m: float = 0.012,
+        gripper_open: float = GRIPPER_OPEN,
+        tilt_deg: float = 10.0,
+    ) -> None:
+        cycle = 0
+        consecutive_misses = 0
+        go_home_first = True
+        self._deprioritized_xy.clear()
+        home_open = {**{k: float(self.calib["home_joints"][k]) for k in ARM_JOINTS}, "gripper": gripper_open}
+        while True:
+            self._check_stop()
+            cycle += 1
+            self.emit(f"=== Full loop cycle #{cycle} ===")
+            try:
+                grasped = self.run(
+                    grasp_z_m,
+                    hover_above_grasp_m,
+                    left_bias_m=left_bias_m,
+                    gripper_open=gripper_open,
+                    return_home_on_fail=False,
+                    go_home_first=go_home_first,
+                    deprioritized_xy=self._deprioritized_xy,
+                    tilt_deg=tilt_deg,
+                )
+            except NoTargetsError as exc:
+                if exc.stage == "view":
+                    self._deprioritized_xy.clear()
+                    self._move_to(home_open, "Return home (no more targets)")
+                    self.emit(f"Full loop complete after {cycle - 1} cycle(s): no more good targets at view.")
+                    return
+                if exc.bolt_xy is not None:
+                    self._deprioritized_xy.append(exc.bolt_xy)
+                    self.emit(
+                        f"Cycle #{cycle} false alarm at ({exc.bolt_xy[0]*100:.1f}, {exc.bolt_xy[1]*100:.1f}) cm; "
+                        f"deprioritized ({len(self._deprioritized_xy)} total) and going straight to view."
+                    )
+                else:
+                    self.emit(f"Cycle #{cycle} lost target ({exc}); going straight to view.")
+                go_home_first = False
+            else:
+                go_home_first = grasped
+                consecutive_misses = 0 if grasped else consecutive_misses + 1
+            if consecutive_misses >= 3:
+                self._move_to(home_open, "Return home (missed 3x)")
+                self.emit("Full loop stopped after 3 consecutive missed grasps.")
+                return
