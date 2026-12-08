@@ -27,10 +27,12 @@ while True:
         peak = sharpness
 
     corners, ids, _ = detector.detectMarkers(gray)
-    aruco_ok = False
+    detected = set()
     if ids is not None:
         cv2.aruco.drawDetectedMarkers(frame, corners, ids)
-        aruco_ok = 42 in ids.flatten().tolist()
+        detected = set(ids.flatten().tolist())
+    ok_42 = 42 in detected
+    ok_43 = 43 in detected
 
     # Draw center ROI box
     cv2.rectangle(frame, (w // 5, h // 5), (4 * w // 5, 4 * h // 5), (255, 255, 0), 1)
@@ -47,11 +49,11 @@ while True:
     )
     cv2.putText(
         frame,
-        f"ArUco 42: {'OK' if aruco_ok else '--'}   [r=reset peak, q=quit]",
+        f"ArUco 42: {'OK' if ok_42 else '--'}  43: {'OK' if ok_43 else '--'}   [r=reset peak, q=quit]",
         (15, 70),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.7,
-        (0, 255, 0) if aruco_ok else (0, 140, 255),
+        (0, 255, 0) if (ok_42 or ok_43) else (0, 140, 255),
         2,
     )
 

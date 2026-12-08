@@ -25,12 +25,16 @@ star_black = in_star & ((sector % 2) == 0)
 canvas[star_black] = 0
 cv2.circle(canvas, (cx, cy), R, 0, 4)
 
-# 2. Top-left & bottom-right: ArUco DICT_4X4_50 ID 42
+# 2. Top-left: ArUco DICT_4X4_50 ID 42 (~35 mm at 300 DPI: 413 px)
+#    Bottom-right: ArUco DICT_4X4_50 ID 43 (distinct ID for unambiguous hand-eye)
 aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
-marker = cv2.aruco.generateImageMarker(aruco_dict, 42, 420)
-canvas[110:530, 110:530] = marker
-canvas[H - 530 : H - 110, W - 530 : W - 110] = marker
-cv2.putText(canvas, "DICT_4X4_50 ID 42", (110, 575), cv2.FONT_HERSHEY_SIMPLEX, 1.0, 0, 2)
+tag_px = 413
+marker_42 = cv2.aruco.generateImageMarker(aruco_dict, 42, tag_px)
+marker_43 = cv2.aruco.generateImageMarker(aruco_dict, 43, tag_px)
+canvas[110 : 110 + tag_px, 110 : 110 + tag_px] = marker_42
+canvas[H - 110 - tag_px : H - 110, W - 110 - tag_px : W - 110] = marker_43
+cv2.putText(canvas, "DICT_4X4_50 ID 42 (35mm)", (110, 110 + tag_px + 45), cv2.FONT_HERSHEY_SIMPLEX, 0.9, 0, 2)
+cv2.putText(canvas, "DICT_4X4_50 ID 43 (35mm)", (W - 110 - tag_px, H - 110 - tag_px - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.9, 0, 2)
 
 # 3. Top-right: Fine horizontal & vertical line-pair bars (astigmatism / blur check)
 x0, y0 = W - 530, 110
