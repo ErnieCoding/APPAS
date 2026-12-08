@@ -12,6 +12,13 @@ import numpy as np
 
 ARM_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
 DEFAULT_GRIPPER_TIP_OFFSET_METERS = 0.098
+# Nominal `wrist_camera_link` in `wrist_roll` frame (`so101_new_calib_camera.urdf`:
+# `wrist_camera_mount_joint` -> `wrist_camera_joint`), used as fallback until
+# `manipulation_calibration/camera_extrinsics.py` writes `wrist_camera_in_wrist_roll`.
+_WRIST_CAMERA_CHAIN = (
+    ((-0.0150, 0.0240, -0.0315), (-1.5708, -0.0008, -1.5708)),
+    ((-0.04941, -0.03813, 0.0175), (0.0, -1.5708, -2.0076)),
+)
 ARM_HOME_PATH = pathlib.Path(__file__).resolve().parent.parent / "calibration" / "arm_home.json"
 MANIP_CALIB_PATH = pathlib.Path(__file__).resolve().parent.parent / "manipulation_calibration" / "manipulation_calib.json"
 # Physical calibrated zero on this SO-101 has the wrist camera mount facing up (~-90 deg in URDF)
@@ -73,12 +80,21 @@ def _z_rotation_transform(angle_radians: float) -> np.ndarray:
     return matrix
 
 
+def default_wrist_camera_transform() -> np.ndarray:
+    """Return 4x4 T_wrist_roll_camera from manipulation_calib.json, or URDF nominal."""
+    home = load_arm_home()
+    if home and "wrist_camera_in_wrist_roll" in home:
+        return np.asarray(home["wrist_camera_in_wrist_roll"], dtype=np.float64)
+    return _transform_matrix(*_WRIST_CAMERA_CHAIN[0]) @ _transform_matrix(*_WRIST_CAMERA_CHAIN[1])
+
+
 def forward_kinematics(
     joints: dict[str, float],
     gripper_tip_offset_meters: float = DEFAULT_GRIPPER_TIP_OFFSET_METERS,
     joint_offsets_degrees: dict[str, float] | None = None,
+    wrist_camera_transform: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
-    """Return 4x4 homogeneous transforms (base frame) for every joint and `gripper_tip`."""
+    """Return 4x4 homogeneous transforms (base frame) for every joint, `gripper_tip`, and `wrist_camera`."""
     offsets = default_joint_offsets() if joint_offsets_degrees is None else joint_offsets_degrees
     transform = np.eye(4, dtype=np.float64)
     frames: dict[str, np.ndarray] = {"base": transform.copy()}
@@ -94,6 +110,8 @@ def forward_kinematics(
         (0.0, 0.0, -gripper_tip_offset_meters),
         (0.0, 0.0, 0.0),
     )
+    cam_tf = default_wrist_camera_transform() if wrist_camera_transform is None else wrist_camera_transform
+    frames["wrist_camera"] = transform @ cam_tf
     return frames
 
 

@@ -1,11 +1,9 @@
-"""Unified manipulation calibration script (home pose + viewing pose & ArUco).
+"""Unified SO-101 calibration: intrinsics, home, viewing pose, speed, then hand-eye.
 
-Runs:
-  1. `home_calibration.calibrate_home` (resting pose + wrist_roll offset)
-  2. `view_calibration.calibrate_view` (viewing pose + wrist camera ArUco check)
-  3. `speed_calibration.calibrate_speed` (tune rapid_pose_transition_speed_deg_s)
-
-Saves `manipulation_calibration/manipulation_calib.json`.
+Reuses accepted SO-101 intrinsics unless --redo-intrinsics is passed. Use the
+checkerboard for intrinsics, focus chart for the view pose, and fixed 6x4
+GridBoard for hand-eye. Press Space for each hand-eye pose and S to solve.
+Images and pose records are archived alongside manipulation_calib.json.
 
 Usage:
     uv run python manipulation_calibration/calibrate.py --port /dev/ttyACM0 --wrist-camera /dev/video0
@@ -14,6 +12,7 @@ import argparse
 import datetime
 import json
 import pathlib
+import subprocess
 import sys
 
 import cv2
@@ -53,9 +52,19 @@ def main() -> None:
         default=0.035,
         help="ArUco tag square side length in meters (default: 0.035 m / 35 mm)",
     )
+    p.add_argument("--redo-intrinsics", action="store_true", help="capture a new checkerboard dataset")
     args = p.parse_args()
 
     robot_id = args.id or _find_follower_id()
+    data = json.loads(OUT_PATH.read_text()) if OUT_PATH.exists() else {}
+    intr = data.get("wrist_camera_intrinsics", {})
+    if args.redo_intrinsics or intr.get("verdict") != "OK to use":
+        subprocess.run([sys.executable, str(OUT_PATH.parent / "camera_intrinsics.py"),
+                        "--wrist-camera", args.wrist_camera, "--auto", "--fresh"], check=True)
+        data = json.loads(OUT_PATH.read_text()) if OUT_PATH.exists() else {}
+        updated = data.get("wrist_camera_intrinsics", {})
+        if updated == intr or updated.get("verdict") != "OK to use":
+            raise SystemExit("No new accepted SO-101 intrinsics; stopping before arm calibration.")
     cfg = SO101FollowerConfig(port=args.port, id=robot_id, use_degrees=True)
     robot = SO101Follower(cfg)
     robot.connect(calibrate=False)
@@ -86,6 +95,7 @@ def main() -> None:
         cv2.imwrite(str(tmp_dir / "view_calib_check.jpg"), vis)
 
     data = {
+        **data,
         "date": datetime.datetime.now().isoformat(timespec="seconds"),
         **home_data,
         **view_data,
@@ -93,6 +103,10 @@ def main() -> None:
     }
     OUT_PATH.write_text(json.dumps(data, indent=2) + "\n")
     print(f"\nSaved {OUT_PATH}")
+    print("Place the fixed 6x4 GridBoard for hand-eye capture.", flush=True)
+    subprocess.run([sys.executable, str(OUT_PATH.parent / "camera_extrinsics.py"),
+                    "--id", robot_id, "--port", args.port, "--wrist-camera", args.wrist_camera,
+                    "--min-tags", "6"], check=True)
 
 
 if __name__ == "__main__":

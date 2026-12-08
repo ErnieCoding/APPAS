@@ -2,11 +2,12 @@
 
 Shows a live 640x480 wrist-camera preview with ArUco detection while you pose
 the arm above `focus_chart.pdf`, then runs `solvePnP` on DICT_4X4_50 ArUco tags
-using `calibration/intrinsics/wrist.json`.
+using the SO-101 intrinsics from `manipulation_calib.json`.
 """
 import json
 import pathlib
 import threading
+from datetime import datetime
 
 import cv2
 import numpy as np
@@ -15,7 +16,11 @@ from manipulation.kinematics import forward_kinematics
 from manipulation_calibration.home_calibration import read_joints
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-INTRINSICS_PATH = ROOT / "calibration" / "intrinsics" / "wrist.json"
+CALIB_PATH = pathlib.Path(__file__).with_name("manipulation_calib.json")
+
+
+def _intrinsics() -> dict:
+    return json.loads(CALIB_PATH.read_text())["wrist_camera_intrinsics"]
 
 
 def _open_camera(camera_dev: str) -> cv2.VideoCapture:
@@ -34,7 +39,7 @@ def _preview_loop(
     tag_size_m: float,
     stop_event: threading.Event,
 ) -> None:
-    intr = json.loads(INTRINSICS_PATH.read_text())
+    intr = _intrinsics()
     camera_matrix = np.array(intr["camera_matrix"], dtype=np.float64)
     dist_coeffs = np.array(intr["dist_coeffs"], dtype=np.float64)
     half = tag_size_m / 2.0
@@ -95,11 +100,13 @@ def _preview_loop(
 
 def capture_and_detect_aruco(
     camera_dev: str,
+    robot,
+    num_retries: int,
     tag_id: int = 42,
     tag_size_m: float = 0.035,
-) -> tuple[list[dict], np.ndarray]:
+) -> tuple[list[dict], np.ndarray, np.ndarray, dict]:
     """Capture 640x480 from `camera_dev` and estimate 3D pose of `tag_id`."""
-    intr = json.loads(INTRINSICS_PATH.read_text())
+    intr = _intrinsics()
     camera_matrix = np.array(intr["camera_matrix"], dtype=np.float64)
     dist_coeffs = np.array(intr["dist_coeffs"], dtype=np.float64)
 
@@ -110,9 +117,11 @@ def capture_and_detect_aruco(
         ok, frame = cap.read()
         if not ok or frame is None:
             raise RuntimeError(f"Failed to read frame from {camera_dev}")
+        joints = read_joints(robot, num_retries)
     finally:
         cap.release()
 
+    raw = frame.copy()
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
     detector = cv2.aruco.ArucoDetector(aruco_dict, cv2.aruco.DetectorParameters())
@@ -145,7 +154,7 @@ def capture_and_detect_aruco(
                         "distance_m": round(float(np.linalg.norm(tvec)), 4),
                     }
                 )
-    return detections, frame
+    return detections, frame, raw, joints
 
 
 def calibrate_view(
@@ -174,9 +183,18 @@ def calibrate_view(
             stop_event.set()
             preview_thread.join(timeout=2.0)
 
-    view_joints = read_joints(robot, num_retries)
+    detections, vis, raw, view_joints = capture_and_detect_aruco(
+        camera_dev, robot, num_retries, tag_id=tag_id, tag_size_m=tag_size_m
+    )
     view_frames = forward_kinematics(view_joints, joint_offsets_degrees=offsets)
-    detections, vis = capture_and_detect_aruco(camera_dev, tag_id=tag_id, tag_size_m=tag_size_m)
+    session = CALIB_PATH.parent / "view_sessions" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    session.mkdir(parents=True)
+    if not cv2.imwrite(str(session / "view.png"), raw):
+        raise OSError(f"Failed to save view image to {session}")
+    (session / "pose.json").write_text(json.dumps({
+        "image": "view.png", "joints": view_joints, "t_bw": view_frames["wrist_roll"].tolist(),
+        "intrinsics": _intrinsics(), "detections": detections,
+    }, indent=2) + "\n")
 
     if not detections:
         print(f"  WARNING: No ArUco ID {tag_id} detected in frame! Saving pose anyway.")
@@ -188,6 +206,7 @@ def calibrate_view(
             )
 
     return {
+        "view_capture": str(session.relative_to(CALIB_PATH.parent) / "pose.json"),
         "view_joints": {k: round(v, 2) for k, v in view_joints.items()},
         "view_wrist_roll_xyz_m": [round(float(v), 4) for v in view_frames["wrist_roll"][:3, 3]],
         "view_gripper_tip_xyz_m": [round(float(v), 4) for v in view_frames["gripper_tip"][:3, 3]],
