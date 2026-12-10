@@ -24,6 +24,13 @@ from manipulation.manipulation_node import get_wrist_snapshot
 
 CALIB_PATH = ROOT / 'manipulation_calibration' / 'manipulation_calib.json'
 SPEED_TIERS = (15.0, 30.0, 45.0, 60.0)
+PARAM_LABELS = (
+    ('Grasp height in arm base (mm)', 'grasp_z_mm', -7.0, -7.0),
+    ('Hover above grasp (mm)', 'hover_above_grasp_mm', 35.0, 35.0),
+    ('Left jaw bias (mm)', 'left_bias_mm', 0.0, 0.0),
+    ('Gripper open (0-100)', 'gripper_open', 15.0, 20.0),
+    ('Radial tilt (deg)', 'tilt_deg', 4.0, 15.0),
+)
 
 
 class GraspWindow:
@@ -47,29 +54,25 @@ class GraspWindow:
         box = ttk.Frame(root, padding=12)
         box.pack(fill='both', expand=True)
         ttk.Label(box, text='Grasp calibration', font=('TkDefaultFont', 15, 'bold')).pack(anchor='w')
-        ttk.Label(box, text='Start moves the real arm. Clear the path from the current pose to home.').pack(anchor='w', pady=(2, 8))
+        ttk.Label(box, text='Detects bolts & nuts together and selects the matching grasp profile automatically.').pack(anchor='w', pady=(2, 8))
         params = ttk.Frame(box)
         params.pack(fill='x')
-        saved_params = calib.get('grasp_params', {})
-        defaults = (
-            grasp_z_mm if grasp_z_mm is not None else saved_params.get('grasp_z_mm', -15),
-            saved_params.get('hover_above_grasp_mm', 35),
-            saved_params.get('left_bias_mm', 12),
-            saved_params.get('gripper_open', 15),
-            saved_params.get('tilt_deg', 10),
-        )
-        self.fields = []
-        for i, (label, initial) in enumerate((('Grasp height in arm base (mm)', defaults[0]),
-                                                ('Hover above grasp (mm)', defaults[1]),
-                                                ('Left jaw bias (mm)', defaults[2]),
-                                                ('Gripper open (0-100)', defaults[3]),
-                                                ('Radial tilt (deg)', defaults[4]))):
+        ttk.Label(params, text='Bolts', font=('TkDefaultFont', 10, 'bold')).grid(row=0, column=1, padx=8, pady=(0, 2))
+        ttk.Label(params, text='Nuts', font=('TkDefaultFont', 10, 'bold')).grid(row=0, column=2, padx=8, pady=(0, 2))
+        saved_bolts = calib.get('grasp_params', {})
+        saved_nuts = calib.get('nut_grasp_params', {})
+        self.bolt_fields = []
+        self.nut_fields = []
+        for i, (label, key, bolt_def, nut_def) in enumerate(PARAM_LABELS, start=1):
             ttk.Label(params, text=label).grid(row=i, column=0, sticky='w')
-            entry = ttk.Entry(params, width=9)
-            if initial is not None:
-                entry.insert(0, str(initial))
-            entry.grid(row=i, column=1, padx=8, pady=2)
-            self.fields.append(entry)
+            b_val = grasp_z_mm if (key == 'grasp_z_mm' and grasp_z_mm is not None) else saved_bolts.get(key, bolt_def)
+            n_val = saved_nuts.get(key, saved_bolts.get(key, nut_def) if key != 'tilt_deg' else nut_def)
+            for col_idx, (val, bucket) in enumerate(((b_val, self.bolt_fields), (n_val, self.nut_fields)), start=1):
+                entry = ttk.Entry(params, width=9)
+                entry.insert(0, str(val))
+                entry.grid(row=i, column=col_idx, padx=8, pady=2)
+                bucket.append(entry)
+        self.fields = self.bolt_fields + self.nut_fields
         row = ttk.Frame(box)
         row.pack(fill='x', pady=8)
         self.start_button = ttk.Button(row, text='Step run', command=self.start, takefocus=False)
@@ -166,6 +169,19 @@ class GraspWindow:
     def _speed_label(self):
         self.toggle_button.configure(text=f'Max speed: {self.speed:g} deg/s')
 
+    @staticmethod
+    def _read_box_params(fields):
+        vals = [float(e.get()) for e in fields]
+        if not all(map(math.isfinite, vals)) or vals[1] <= 0 or not (0.0 <= vals[3] <= 100.0):
+            raise ValueError
+        return {
+            'grasp_z_mm': vals[0],
+            'hover_above_grasp_mm': vals[1],
+            'left_bias_mm': vals[2],
+            'gripper_open': vals[3],
+            'tilt_deg': vals[4],
+        }
+
     def toggle(self):
         self.speed_idx = (self.speed_idx + 1) % len(SPEED_TIERS)
         self.speed = SPEED_TIERS[self.speed_idx]
@@ -182,16 +198,16 @@ class GraspWindow:
 
     def release_gripper(self):
         try:
-            open_pos = float(self.fields[3].get())
+            open_pos = max(float(self.bolt_fields[3].get()), float(self.nut_fields[3].get()))
         except ValueError:
-            open_pos = 15.0
+            open_pos = 20.0
         self.control.release_gripper(open_pos)
 
     def go_home(self):
         if self.worker is not None or self.closing:
             return
         try:
-            open_pos = float(self.fields[3].get())
+            open_pos = float(self.bolt_fields[3].get())
         except ValueError:
             open_pos = 15.0
         self.control.reset()
@@ -217,14 +233,18 @@ class GraspWindow:
         if self.worker is not None or self.closing:
             return
         try:
-            vals = [float(e.get()) for e in self.fields]
-            grasp_z, hover, left_bias = vals[0] / 1000, vals[1] / 1000, vals[2] / 1000
-            gripper_open, tilt_deg = vals[3], vals[4]
-            if not all(map(math.isfinite, vals)) or hover <= 0 or not (0.0 <= gripper_open <= 100.0):
-                raise ValueError
+            bolt_p = self._read_box_params(self.bolt_fields)
+            nut_p = self._read_box_params(self.nut_fields)
         except ValueError:
             self.line('Enter valid numbers (positive hover height, gripper open 0-100).')
             return
+        nut_params = {
+            'grasp_z_m': nut_p['grasp_z_mm'] / 1000.0,
+            'hover_above_grasp_m': nut_p['hover_above_grasp_mm'] / 1000.0,
+            'left_bias_m': nut_p['left_bias_mm'] / 1000.0,
+            'gripper_open': nut_p['gripper_open'],
+            'tilt_deg': nut_p['tilt_deg'],
+        }
         self.control.reset()
         self.control.set_step_mode(not full_run)
         self.root.focus_set()
@@ -238,10 +258,16 @@ class GraspWindow:
 
         def cycle():
             try:
-                if loop:
-                    self.control.run_loop(grasp_z, hover, left_bias_m=left_bias, gripper_open=gripper_open, tilt_deg=tilt_deg)
-                else:
-                    self.control.run(grasp_z, hover, left_bias_m=left_bias, gripper_open=gripper_open, tilt_deg=tilt_deg)
+                fn = self.control.run_loop if loop else self.control.run
+                fn(
+                    bolt_p['grasp_z_mm'] / 1000.0,
+                    bolt_p['hover_above_grasp_mm'] / 1000.0,
+                    left_bias_m=bolt_p['left_bias_mm'] / 1000.0,
+                    gripper_open=bolt_p['gripper_open'],
+                    tilt_deg=bolt_p['tilt_deg'],
+                    target_mode='both',
+                    nut_params=nut_params,
+                )
             except Exception as exc:
                 self.events.put(f'Cycle ended: {exc}')
 
@@ -250,41 +276,34 @@ class GraspWindow:
 
     def save_calib(self):
         try:
-            vals = [float(e.get()) for e in self.fields]
-            if not all(map(math.isfinite, vals)) or vals[1] <= 0:
-                raise ValueError
+            bolt_p = self._read_box_params(self.bolt_fields)
+            nut_p = self._read_box_params(self.nut_fields)
         except ValueError:
-            self.line('Cannot save: enter valid numbers (positive hover height in mm).')
+            self.line('Cannot save: enter valid numbers (positive hover height, gripper open 0-100).')
             return
-        params = {
-            'grasp_z_mm': vals[0],
-            'hover_above_grasp_mm': vals[1],
-            'left_bias_mm': vals[2],
-            'gripper_open': vals[3],
-            'tilt_deg': vals[4],
-        }
         calib = json.loads(CALIB_PATH.read_text()) if CALIB_PATH.exists() else {}
-        calib['grasp_params'] = params
+        calib['grasp_params'] = bolt_p
+        calib['nut_grasp_params'] = nut_p
         CALIB_PATH.write_text(json.dumps(calib, indent=2) + '\n')
-        self.line(f'Saved grasp_params: {params}')
+        self.line(f'Saved grasp_params & nut_grasp_params to {CALIB_PATH.name}')
 
     def restore_calib(self):
         if self.worker is not None:
             self.line('Stop/reset before restoring calibration.')
             return
         calib = json.loads(CALIB_PATH.read_text()) if CALIB_PATH.exists() else {}
-        saved = calib.get('grasp_params', {})
-        vals = (
-            saved.get('grasp_z_mm', -15),
-            saved.get('hover_above_grasp_mm', 35),
-            saved.get('left_bias_mm', 12),
-            saved.get('gripper_open', 15),
-            saved.get('tilt_deg', 10),
-        )
-        for e, val in zip(self.fields, vals):
-            e.delete(0, 'end')
-            e.insert(0, str(val))
-        self.line(f'Restored grasp_params: {dict(zip(("grasp_z_mm", "hover_above_grasp_mm", "left_bias_mm", "gripper_open", "tilt_deg"), vals))}')
+        saved_bolts = calib.get('grasp_params', {})
+        saved_nuts = calib.get('nut_grasp_params', {})
+        for _, key, bolt_def, nut_def in PARAM_LABELS:
+            pass
+        for idx, (_, key, bolt_def, nut_def) in enumerate(PARAM_LABELS):
+            b_val = saved_bolts.get(key, bolt_def)
+            n_val = saved_nuts.get(key, saved_bolts.get(key, nut_def) if key != 'tilt_deg' else nut_def)
+            self.bolt_fields[idx].delete(0, 'end')
+            self.bolt_fields[idx].insert(0, str(b_val))
+            self.nut_fields[idx].delete(0, 'end')
+            self.nut_fields[idx].insert(0, str(n_val))
+        self.line('Restored grasp_params & nut_grasp_params.')
 
     def stop(self):
         if self.worker is not None and self.worker.is_alive():

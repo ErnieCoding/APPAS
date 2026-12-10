@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from common import bus
-from manipulation.ik import solve_ik
+from manipulation.ik import DEFAULT_JOINT_BOUNDS_DEGREES, solve_ik
 from manipulation.kinematics import ARM_JOINTS, forward_kinematics
 from manipulation.manipulation_node import get_wrist_snapshot, segment_frame, send_arm_goal
 
@@ -357,11 +357,18 @@ class GraspControl:
         deprioritized_xy: list[tuple[float, float]] | None = None,
         deprioritize_radius_m: float = 0.045,
         tilt_deg: float = 10.0,
+        target_mode: str = "bolts",
+        nut_params: dict | None = None,
     ):
-        self.emit(f"[{stage}] Capturing wrist snapshot & segmenting...")
+        prompts = (
+            ("hex nut",)
+            if target_mode == "nuts"
+            else (("screw", "bolt", "hex nut") if target_mode == "both" else ("screw", "bolt"))
+        )
+        self.emit(f"[{stage}] Capturing wrist snapshot & segmenting ({', '.join(prompts)})...")
         frame, snap_meta = get_wrist_snapshot(self.session)
         self._check_stop()
-        seg = segment_frame(self.session, frame, prompts=("screw", "bolt"), confidence=0.35)
+        seg = segment_frame(self.session, frame, prompts=prompts, confidence=0.35)
         self._check_stop()
 
         raw_detections = seg.get("detections", [])
@@ -378,6 +385,10 @@ class GraspControl:
             if x1 < margin or y1 < margin or x2 > w - margin or y2 > h - margin:
                 skipped.append("edge")
                 continue
+            is_nut = "nut" in str(d.get("label", "")).lower()
+            if is_nut:
+                detections.append(d)
+                continue
             proj_aspect = _projected_aspect(d, z_plane, t_bc, self._camera_matrix, self._dist_coeffs)
             if proj_aspect >= min_aspect:
                 detections.append(d)
@@ -385,7 +396,7 @@ class GraspControl:
                 skipped.append(f"proj_aspect={proj_aspect:.2f}")
 
         if skipped:
-            self.emit(f"[{stage}] Filtered {len(skipped)} round detection(s): {'; '.join(skipped)}")
+            self.emit(f"[{stage}] Filtered {len(skipped)} detection(s): {'; '.join(skipped)}")
         if not detections:
             if self.on_all_vis is not None:
                 self.on_all_vis(_annotate_all_detections(frame, raw_detections))
@@ -427,7 +438,11 @@ class GraspControl:
                     self.emit(f"[{stage}] Only deprioritized area(s) remain; resetting deprioritized list.")
                     deprioritized_xy.clear()
                     raise NoTargetsError(stage, f"[{stage}] Only deprioritized false-alarm area(s) remain")
-            det = max(detections, key=lambda d: float(d.get("score", 0.0)))
+
+            det = max(
+                detections,
+                key=lambda d: (1 if "nut" in str(d.get("label", "")).lower() else 0, float(d.get("score", 0.0))),
+            )
         cx, cy = float(det["centroid"][0]), float(det["centroid"][1])
         mx, my = float(det["major_axis"][0]), float(det["major_axis"][1])
         self.emit(
@@ -435,40 +450,76 @@ class GraspControl:
             f"centroid=({cx:.1f}, {cy:.1f}), angle={det['angle_deg']:.1f} deg)"
         )
 
+        target_label = str(det.get("label", "screw"))
+        if "nut" in target_label.lower() and nut_params:
+            z_plane = float(nut_params["grasp_z_m"])
+            hover_above_grasp_m = float(nut_params["hover_above_grasp_m"])
+            left_bias_m = float(nut_params["left_bias_m"])
+            tilt_deg = float(nut_params["tilt_deg"])
+
         p0 = _pixel_to_plane(cx, cy, z_plane, t_bc, self._camera_matrix, self._dist_coeffs)
         p1 = _pixel_to_plane(cx + 20.0 * mx, cy + 20.0 * my, z_plane, t_bc, self._camera_matrix, self._dist_coeffs)
         axis_xy = p1[:2] - p0[:2]
         bolt_yaw_deg = math.degrees(math.atan2(axis_xy[1], axis_xy[0]))
 
-        # Gripper local +X points toward the moving right finger; -X points toward the fixed left finger.
-        tip_x_xy = fk["gripper_tip"][:2, 0]
-        cur_yaw_deg = math.degrees(math.atan2(tip_x_xy[1], tip_x_xy[0]))
-        cand_a = _wrap_deg(bolt_yaw_deg + 90.0)
-        cand_b = _wrap_deg(bolt_yaw_deg - 90.0)
-        if abs(tilt_deg) >= 1.0 and math.hypot(float(p0[0]), float(p0[1])) > 1e-4:
-            outward_yaw = math.degrees(math.atan2(float(p0[1]), float(p0[0])))
-            ordered_yaws = sorted((cand_a, cand_b), key=lambda y: abs(_wrap_deg(y - outward_yaw)))
-        else:
-            ordered_yaws = sorted((cand_a, cand_b), key=lambda y: abs(_wrap_deg(y - cur_yaw_deg)))
-
         approach_dir = _approach_vector(float(p0[0]), float(p0[1]), tilt_deg)
         ik_hover = ik_grasp = None
-        grasp_yaw_deg = ordered_yaws[0]
         tx = ty = 0.0
-        for cand_yaw in ordered_yaws:
-            yaw_rad = math.radians(cand_yaw)
-            cx_t = float(p0[0]) - left_bias_m * math.cos(yaw_rad)
-            cy_t = float(p0[1]) - left_bias_m * math.sin(yaw_rad)
-            h_try = solve_ik((cx_t, cy_t, z_plane + hover_above_grasp_m), approach_direction=approach_dir, grasp_yaw_degrees=cand_yaw, initial_joints=snap_joints)
-            if not h_try.success:
-                continue
-            g_try = solve_ik((cx_t, cy_t, z_plane), approach_direction=approach_dir, grasp_yaw_degrees=cand_yaw, initial_joints=h_try.joints)
-            if g_try.success:
-                grasp_yaw_deg, tx, ty, ik_hover, ik_grasp = cand_yaw, cx_t, cy_t, h_try, g_try
-                break
+        if "nut" in target_label.lower():
+            w_home = float(self.calib["home_joints"]["wrist_roll"])
+            nut_seed = {**snap_joints, "wrist_roll": w_home}
+            nut_bounds = {**DEFAULT_JOINT_BOUNDS_DEGREES, "wrist_roll": (w_home - 0.5, w_home + 0.5)}
+            pan_deg = math.degrees(math.atan2(float(p0[1]), float(p0[0]))) if math.hypot(float(p0[0]), float(p0[1])) > 1e-4 else 0.0
+            grasp_yaw_deg = _wrap_deg(pan_deg - 90.0)
+            yaw_rad = math.radians(grasp_yaw_deg)
+            tx = float(p0[0]) - left_bias_m * math.cos(yaw_rad)
+            ty = float(p0[1]) - left_bias_m * math.sin(yaw_rad)
+            h_try = solve_ik(
+                (tx, ty, z_plane + hover_above_grasp_m),
+                approach_direction=approach_dir,
+                grasp_yaw_degrees=None,
+                initial_joints=nut_seed,
+                joint_bounds_degrees=nut_bounds,
+            )
+            if h_try.success:
+                g_try = solve_ik(
+                    (tx, ty, z_plane),
+                    approach_direction=approach_dir,
+                    grasp_yaw_degrees=None,
+                    initial_joints=h_try.joints,
+                    joint_bounds_degrees=nut_bounds,
+                )
+                if g_try.success:
+                    ik_hover, ik_grasp = h_try, g_try
+            if ik_hover is None or ik_grasp is None:
+                raise RuntimeError(f"[{stage}] Nut Hover/Grasp IK failed")
+        else:
+            # Gripper local +X points toward the moving right finger; -X points toward the fixed left finger.
+            tip_x_xy = fk["gripper_tip"][:2, 0]
+            cur_yaw_deg = math.degrees(math.atan2(tip_x_xy[1], tip_x_xy[0]))
+            cand_a = _wrap_deg(bolt_yaw_deg + 90.0)
+            cand_b = _wrap_deg(bolt_yaw_deg - 90.0)
+            if abs(tilt_deg) >= 1.0 and math.hypot(float(p0[0]), float(p0[1])) > 1e-4:
+                outward_yaw = math.degrees(math.atan2(float(p0[1]), float(p0[0])))
+                ordered_yaws = sorted((cand_a, cand_b), key=lambda y: abs(_wrap_deg(y - outward_yaw)))
+            else:
+                ordered_yaws = sorted((cand_a, cand_b), key=lambda y: abs(_wrap_deg(y - cur_yaw_deg)))
 
-        if ik_hover is None or ik_grasp is None:
-            raise RuntimeError(f"[{stage}] Hover/Grasp IK failed for both perpendicular yaws")
+            grasp_yaw_deg = ordered_yaws[0]
+            for cand_yaw in ordered_yaws:
+                yaw_rad = math.radians(cand_yaw)
+                cx_t = float(p0[0]) - left_bias_m * math.cos(yaw_rad)
+                cy_t = float(p0[1]) - left_bias_m * math.sin(yaw_rad)
+                h_try = solve_ik((cx_t, cy_t, z_plane + hover_above_grasp_m), approach_direction=approach_dir, grasp_yaw_degrees=cand_yaw, initial_joints=snap_joints)
+                if not h_try.success:
+                    continue
+                g_try = solve_ik((cx_t, cy_t, z_plane), approach_direction=approach_dir, grasp_yaw_degrees=cand_yaw, initial_joints=h_try.joints)
+                if g_try.success:
+                    grasp_yaw_deg, tx, ty, ik_hover, ik_grasp = cand_yaw, cx_t, cy_t, h_try, g_try
+                    break
+
+            if ik_hover is None or ik_grasp is None:
+                raise RuntimeError(f"[{stage}] Hover/Grasp IK failed for both perpendicular yaws")
 
         grasp_xyz = (tx, ty, z_plane)
         if self.on_vis is not None:
@@ -502,6 +553,8 @@ class GraspControl:
         go_home_first: bool = True,
         deprioritized_xy: list[tuple[float, float]] | None = None,
         tilt_deg: float = 10.0,
+        target_mode: str = "bolts",
+        nut_params: dict | None = None,
     ) -> bool:
         self._check_stop()
         home_open = {**{k: float(self.calib["home_joints"][k]) for k in ARM_JOINTS}, "gripper": gripper_open}
@@ -526,10 +579,20 @@ class GraspControl:
             min_aspect=1.3,
             deprioritized_xy=deprioritized_xy,
             tilt_deg=tilt_deg,
+            target_mode=target_mode,
+            nut_params=nut_params,
         )
+        is_nut_target = "nut" in target_label.lower()
+        active_open = float(nut_params["gripper_open"]) if (is_nut_target and nut_params) else gripper_open
+        active_mode = "nuts" if is_nut_target else "bolts"
+        if is_nut_target and nut_params:
+            z_plane = float(nut_params["grasp_z_m"])
+            hover_above_grasp_m = float(nut_params["hover_above_grasp_m"])
+            left_bias_m = float(nut_params["left_bias_m"])
+            tilt_deg = float(nut_params["tilt_deg"])
 
         self._wait_step("Move to hover above bolt")
-        self._move_to({**ik_hover.joints, "gripper": gripper_open}, "Hover above bolt", max_speed=30.0)
+        self._move_to({**ik_hover.joints, "gripper": active_open}, "Hover above target", max_speed=30.0)
         self._sleep(0.5)
 
         for refine_idx in range(1, 6):
@@ -543,6 +606,7 @@ class GraspControl:
                 anchor_xy=bolt_xy,
                 max_anchor_dist_m=anchor_tol,
                 tilt_deg=tilt_deg,
+                target_mode=active_mode,
             )
             xy_shift_mm = math.hypot(bolt_xy2[0] - bolt_xy[0], bolt_xy2[1] - bolt_xy[1]) * 1000.0
             joint_delta = max(abs(ik_hover2.joints[k] - ik_hover.joints[k]) for k in ARM_JOINTS)
@@ -555,11 +619,11 @@ class GraspControl:
                 self.emit(f"[hover-5] Max refines reached (shift={xy_shift_mm:.1f}mm, max_d={joint_delta:.2f}d)")
                 break
             self._wait_step(f"Refine hover pose ({refine_idx}/5)")
-            self._move_to({**ik_hover.joints, "gripper": gripper_open}, f"Refine hover {refine_idx}", max_speed=15.0)
+            self._move_to({**ik_hover.joints, "gripper": active_open}, f"Refine hover {refine_idx}", max_speed=15.0)
             self._sleep(0.4)
 
         self._wait_step("Drop to grasp height")
-        self._move_to({**ik_grasp.joints, "gripper": gripper_open}, "Drop to grasp height", max_speed=15.0)
+        self._move_to({**ik_grasp.joints, "gripper": active_open}, "Drop to grasp height", max_speed=15.0)
         self._wait_step("Close gripper")
         self._move_to({**ik_grasp.joints, "gripper": GRIPPER_CLOSED}, "Close gripper", max_speed=5.0)
         self._sleep(0.3)
@@ -574,7 +638,7 @@ class GraspControl:
                 self._wait_step("Return home")
                 self._move_to(home_open, "Return home")
             else:
-                self._move_to({**ik_hover.joints, "gripper": gripper_open}, "Open gripper (retrying from view)", max_speed=30.0)
+                self._move_to({**ik_hover.joints, "gripper": active_open}, "Open gripper (retrying from view)", max_speed=30.0)
             self.emit("[drop] Grasp failed — skipping bucket transfer.")
             return False
 
@@ -590,7 +654,7 @@ class GraspControl:
             self._move_to(bucket_closed, f"Transfer to {bucket_name}")
 
             self._wait_step(f"Release gripper at {bucket_name}")
-            bucket_open = {**{k: float(self.calib[bucket_key][k]) for k in ARM_JOINTS}, "gripper": gripper_open}
+            bucket_open = {**{k: float(self.calib[bucket_key][k]) for k in ARM_JOINTS}, "gripper": active_open}
             self._move_to(bucket_open, f"Release gripper at {bucket_name}", max_speed=15.0)
 
             self._wait_step("Return home (after drop)")
@@ -607,6 +671,8 @@ class GraspControl:
         left_bias_m: float = 0.012,
         gripper_open: float = GRIPPER_OPEN,
         tilt_deg: float = 10.0,
+        target_mode: str = "bolts",
+        nut_params: dict | None = None,
     ) -> None:
         cycle = 0
         consecutive_misses = 0
@@ -627,6 +693,8 @@ class GraspControl:
                     go_home_first=go_home_first,
                     deprioritized_xy=self._deprioritized_xy,
                     tilt_deg=tilt_deg,
+                    target_mode=target_mode,
+                    nut_params=nut_params,
                 )
             except NoTargetsError as exc:
                 if exc.stage == "view":
