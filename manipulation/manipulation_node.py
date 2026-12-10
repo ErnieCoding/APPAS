@@ -1,8 +1,10 @@
-"""Manipulation node skeleton: coordinates wrist snapshot, SAM 3 segmentation, and arm commands.
+"""Manipulation node: coordinates wrist snapshot, SAM 3 segmentation, and arm commands.
 
 Queryable
-  appas/manip/pick    request JSON (optional hints) -> reply JSON {ok, label, ...}
-  appas/manip/drop    request JSON {bin | label}     -> reply JSON {ok, bin}
+  appas/manip/single_grasp   request JSON (optional {target_mode, max_speed}) -> {ok, grasped}
+  appas/manip/grasp_loop     request JSON (optional {target_mode, max_speed}) -> {ok, grasped_count}
+  appas/manip/home           request JSON (optional {max_speed})              -> {ok}
+  appas/manip/stop           priority stop (always accepted)                  -> {ok, stopped}
 
 Subscribes
   appas/robot/arm/state   {"stamp", "joints": {name: value}}
@@ -15,8 +17,8 @@ Queries
   appas/perception/segment     -> {stamp, width, height, inference_s, detections}
 """
 import argparse
+import json
 import pathlib
-import queue
 import signal
 import sys
 import threading
@@ -64,70 +66,119 @@ def send_arm_goal(pub_arm, joints):
     pub_arm.put(bus.dumps({"joints": joints}))
 
 
+DEFAULT_CALIB_PATH = ROOT / "manipulation_calibration" / "manipulation_calib.json"
+
+
+def _load_grasp_settings(calib_path: pathlib.Path, req: dict) -> tuple[dict, dict, dict, float, str]:
+    calib = json.loads(calib_path.read_text())
+    bolt_p = calib.get("grasp_params", {})
+    nut_p = calib.get("nut_grasp_params", {})
+    max_speed = float(req.get("max_speed", calib.get("grasp_max_speed_deg_s", 15.0)))
+    if not (15.0 <= max_speed <= 60.0):
+        raise ValueError("max_speed must be between 15 and 60 deg/s")
+    target_mode = str(req.get("target_mode", "both"))
+
+    bolt_args = {
+        "grasp_z_m": float(bolt_p.get("grasp_z_mm", -7.0)) / 1000.0,
+        "hover_above_grasp_m": float(bolt_p.get("hover_above_grasp_mm", 35.0)) / 1000.0,
+        "left_bias_m": float(bolt_p.get("left_bias_mm", 0.0)) / 1000.0,
+        "gripper_open": float(bolt_p.get("gripper_open", 15.0)),
+        "tilt_deg": float(bolt_p.get("tilt_deg", 4.0)),
+    }
+    nut_args = {
+        "grasp_z_m": float(nut_p.get("grasp_z_mm", bolt_p.get("grasp_z_mm", -7.0))) / 1000.0,
+        "hover_above_grasp_m": float(nut_p.get("hover_above_grasp_mm", bolt_p.get("hover_above_grasp_mm", 35.0))) / 1000.0,
+        "left_bias_m": float(nut_p.get("left_bias_mm", bolt_p.get("left_bias_mm", 0.0))) / 1000.0,
+        "gripper_open": float(nut_p.get("gripper_open", 20.0)),
+        "tilt_deg": float(nut_p.get("tilt_deg", 15.0)),
+    }
+    return calib, bolt_args, nut_args, max_speed, target_mode
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--calib", type=pathlib.Path, default=DEFAULT_CALIB_PATH, help="path to manipulation_calib.json")
     p.add_argument("--confidence", type=float, default=0.5, help="SAM 3 confidence threshold")
     p.add_argument("--prompts", nargs="+", default=["screw", "hex nut"], help="SAM 3 text prompts")
     bus.add_zenoh_args(p)
     args = p.parse_args()
 
-    lock = threading.Lock()
-    latest = {"arm_state": None}
-    req_queue: queue.Queue = queue.Queue()
+    from manipulation.grasp_control import GraspControl
 
-    def on_arm_state(sample):
-        msg = bus.loads(sample.payload)
-        with lock:
-            latest["arm_state"] = msg
-
+    calib = json.loads(args.calib.read_text())
     session = bus.open_session(args)
-    pub_arm = session.declare_publisher(bus.key("cmd/arm"))
+    control = GraspControl(session, calib, emit=lambda msg: print(f"manipulation_node: {msg}", flush=True))
 
-    def handle_pick(query, _req):
-        # TODO: snapshot -> segment -> filter target -> FK + hand-eye -> IK -> grasp
-        frame, snap_meta = get_wrist_snapshot(session)
-        seg = segment_frame(session, frame, prompts=args.prompts, confidence=args.confidence)
-        return {
-            "ok": False,
-            "status": "skeleton_not_implemented",
-            "detections": len(seg.get("detections", [])),
-            "snapshot_joints": snap_meta.get("joints"),
-        }
+    action_lock = threading.Lock()
+    active = {"name": None, "thread": None}
 
-    def handle_drop(query, req):
-        # TODO: map class/bin -> bin joint pose -> open gripper -> return to scan pose
-        target_bin = req.get("bin") or req.get("label") or "left"
-        return {
-            "ok": False,
-            "status": "skeleton_not_implemented",
-            "bin": target_bin,
-        }
+    def on_stop(query):
+        control.stop()
+        query.reply(query.key_expr, bus.dumps({"ok": True, "stopped": True}))
 
-    def worker():
-        while True:
-            item = req_queue.get()
+    def start_action(name: str, query):
+        req = bus.loads(query.payload) if query.payload else {}
+        with action_lock:
+            if active["name"] is not None:
+                query.reply(query.key_expr, bus.dumps({"ok": False, "error": f"busy ({active['name']})"}))
+                return
+            active["name"] = name
+
+        def runner():
             try:
-                if item is None:
-                    return
-                kind, query = item
-                try:
-                    req = bus.loads(query.payload) if query.payload else {}
-                    res = handle_pick(query, req) if kind == "pick" else handle_drop(query, req)
-                    query.reply(query.key_expr, bus.dumps(res))
-                except Exception as e:
-                    query.reply_err(bus.dumps({"error": str(e)}))
-            finally:
-                req_queue.task_done()
+                cur_calib, bolt_args, nut_args, max_speed, target_mode = _load_grasp_settings(args.calib, req)
+                control.calib = cur_calib
+                control.reset()
+                control.set_speed(max_speed)
+                control.set_step_mode(False)
 
-    worker_thread = threading.Thread(target=worker, daemon=True)
-    worker_thread.start()
+                if name == "home":
+                    control.go_home(bolt_args["gripper_open"])
+                    res = {"ok": True}
+                elif name == "single_grasp":
+                    grasped = control.run(
+                        bolt_args["grasp_z_m"],
+                        bolt_args["hover_above_grasp_m"],
+                        left_bias_m=bolt_args["left_bias_m"],
+                        gripper_open=bolt_args["gripper_open"],
+                        tilt_deg=bolt_args["tilt_deg"],
+                        target_mode=target_mode,
+                        nut_params=nut_args,
+                    )
+                    res = {"ok": True, "grasped": grasped}
+                elif name == "grasp_loop":
+                    count = control.run_loop(
+                        bolt_args["grasp_z_m"],
+                        bolt_args["hover_above_grasp_m"],
+                        left_bias_m=bolt_args["left_bias_m"],
+                        gripper_open=bolt_args["gripper_open"],
+                        tilt_deg=bolt_args["tilt_deg"],
+                        target_mode=target_mode,
+                        nut_params=nut_args,
+                    )
+                    res = {"ok": True, "grasped_count": count}
+                else:
+                    res = {"ok": False, "error": f"unknown action {name}"}
+                query.reply(query.key_expr, bus.dumps(res))
+            except Exception as e:
+                query.reply(query.key_expr, bus.dumps({"ok": False, "error": str(e)}))
+            finally:
+                with action_lock:
+                    active["name"] = None
+                    active["thread"] = None
+
+        t = threading.Thread(target=runner, name=f"manip-{name}", daemon=True)
+        with action_lock:
+            active["thread"] = t
+        t.start()
 
     handles = [
-        session.declare_subscriber(bus.key("robot/arm/state"), on_arm_state),
-        session.declare_queryable(bus.key("manip/pick"), lambda q: req_queue.put(("pick", q))),
-        session.declare_queryable(bus.key("manip/drop"), lambda q: req_queue.put(("drop", q))),
+        session.declare_queryable(bus.key("manip/single_grasp"), lambda q: start_action("single_grasp", q)),
+        session.declare_queryable(bus.key("manip/grasp_loop"), lambda q: start_action("grasp_loop", q)),
+        session.declare_queryable(bus.key("manip/home"), lambda q: start_action("home", q)),
+        session.declare_queryable(bus.key("manip/stop"), on_stop),
     ]
-    print("manipulation_node: serving appas/manip/{pick,drop} (Ctrl+C to stop)", flush=True)
+    print("manipulation_node: serving appas/manip/{single_grasp,grasp_loop,home,stop} (Ctrl+C to stop)", flush=True)
 
     def on_terminate(*_):
         raise KeyboardInterrupt
@@ -140,10 +191,10 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        control.stop()
         for h in handles:
             h.undeclare()
-        req_queue.put(None)
-        worker_thread.join(timeout=2.0)
+        control.close()
         session.close()
         print("manipulation_node: stopped", flush=True)
 

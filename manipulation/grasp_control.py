@@ -1,5 +1,6 @@
 """State-machine controller for SO-101 grasp calibration (`manipulation_calibration/grasp_calibration.py`)."""
 import math
+import random
 import threading
 import time
 from typing import Callable
@@ -258,6 +259,7 @@ class GraspControl:
     def stop(self) -> None:
         self._stop_event.set()
         self._step_event.set()
+        self._deprioritized_xy.clear()
         with self._lock:
             current = dict(self._arm_state) if self._arm_state else None
         if current:
@@ -435,14 +437,11 @@ class GraspControl:
                 if fresh:
                     detections = fresh
                 else:
-                    self.emit(f"[{stage}] Only deprioritized area(s) remain; resetting deprioritized list.")
+                    self.emit(f"[{stage}] Only deprioritized area(s) remain; resetting deprioritized list and continuing.")
                     deprioritized_xy.clear()
-                    raise NoTargetsError(stage, f"[{stage}] Only deprioritized false-alarm area(s) remain")
 
-            det = max(
-                detections,
-                key=lambda d: (1 if "nut" in str(d.get("label", "")).lower() else 0, float(d.get("score", 0.0))),
-            )
+            weights = [max(float(d.get("score", 0.1)), 0.05) for d in detections]
+            det = random.choices(detections, weights=weights, k=1)[0]
         cx, cy = float(det["centroid"][0]), float(det["centroid"][1])
         mx, my = float(det["major_axis"][0]), float(det["major_axis"][1])
         self.emit(
@@ -673,48 +672,54 @@ class GraspControl:
         tilt_deg: float = 10.0,
         target_mode: str = "bolts",
         nut_params: dict | None = None,
-    ) -> None:
+    ) -> int:
         cycle = 0
+        grasped_count = 0
         consecutive_misses = 0
         go_home_first = True
         self._deprioritized_xy.clear()
         home_open = {**{k: float(self.calib["home_joints"][k]) for k in ARM_JOINTS}, "gripper": gripper_open}
-        while True:
-            self._check_stop()
-            cycle += 1
-            self.emit(f"=== Full loop cycle #{cycle} ===")
-            try:
-                grasped = self.run(
-                    grasp_z_m,
-                    hover_above_grasp_m,
-                    left_bias_m=left_bias_m,
-                    gripper_open=gripper_open,
-                    return_home_on_fail=False,
-                    go_home_first=go_home_first,
-                    deprioritized_xy=self._deprioritized_xy,
-                    tilt_deg=tilt_deg,
-                    target_mode=target_mode,
-                    nut_params=nut_params,
-                )
-            except NoTargetsError as exc:
-                if exc.stage == "view":
-                    self._deprioritized_xy.clear()
-                    self._move_to(home_open, "Return home (no more targets)")
-                    self.emit(f"Full loop complete after {cycle - 1} cycle(s): no more good targets at view.")
-                    return
-                if exc.bolt_xy is not None:
-                    self._deprioritized_xy.append(exc.bolt_xy)
-                    self.emit(
-                        f"Cycle #{cycle} false alarm at ({exc.bolt_xy[0]*100:.1f}, {exc.bolt_xy[1]*100:.1f}) cm; "
-                        f"deprioritized ({len(self._deprioritized_xy)} total) and going straight to view."
+        try:
+            while True:
+                self._check_stop()
+                cycle += 1
+                self.emit(f"=== Full loop cycle #{cycle} ===")
+                try:
+                    grasped = self.run(
+                        grasp_z_m,
+                        hover_above_grasp_m,
+                        left_bias_m=left_bias_m,
+                        gripper_open=gripper_open,
+                        return_home_on_fail=False,
+                        go_home_first=go_home_first,
+                        deprioritized_xy=self._deprioritized_xy,
+                        tilt_deg=tilt_deg,
+                        target_mode=target_mode,
+                        nut_params=nut_params,
                     )
+                except NoTargetsError as exc:
+                    if exc.stage == "view":
+                        self._move_to(home_open, "Return home (no more targets)")
+                        self.emit(f"Full loop complete after {grasped_count} grasp(s): no more good targets at view.")
+                        return grasped_count
+                    if exc.bolt_xy is not None:
+                        self._deprioritized_xy.append(exc.bolt_xy)
+                        self.emit(
+                            f"Cycle #{cycle} false alarm at ({exc.bolt_xy[0]*100:.1f}, {exc.bolt_xy[1]*100:.1f}) cm; "
+                            f"deprioritized ({len(self._deprioritized_xy)} total) and going straight to view."
+                        )
+                    else:
+                        self.emit(f"Cycle #{cycle} lost target ({exc}); going straight to view.")
+                    go_home_first = False
+                    consecutive_misses += 1
                 else:
-                    self.emit(f"Cycle #{cycle} lost target ({exc}); going straight to view.")
-                go_home_first = False
-            else:
-                go_home_first = grasped
-                consecutive_misses = 0 if grasped else consecutive_misses + 1
-            if consecutive_misses >= 3:
-                self._move_to(home_open, "Return home (missed 3x)")
-                self.emit("Full loop stopped after 3 consecutive missed grasps.")
-                return
+                    if grasped:
+                        grasped_count += 1
+                    go_home_first = grasped
+                    consecutive_misses = 0 if grasped else consecutive_misses + 1
+                if consecutive_misses >= 3:
+                    self._move_to(home_open, "Return home (missed 3x)")
+                    self.emit("Full loop stopped after 3 consecutive missed grasps.")
+                    return grasped_count
+        finally:
+            self._deprioritized_xy.clear()

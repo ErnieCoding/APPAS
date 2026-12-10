@@ -23,7 +23,6 @@ from manipulation.grasp_control import GraspControl
 from manipulation.manipulation_node import get_wrist_snapshot
 
 CALIB_PATH = ROOT / 'manipulation_calibration' / 'manipulation_calib.json'
-SPEED_TIERS = (15.0, 30.0, 45.0, 60.0)
 PARAM_LABELS = (
     ('Grasp height in arm base (mm)', 'grasp_z_mm', -7.0, -7.0),
     ('Hover above grasp (mm)', 'hover_above_grasp_mm', 35.0, 35.0),
@@ -48,9 +47,8 @@ class GraspWindow:
         self._live_photo = None
         self._seg_photo = None
         self._all_photo = None
-        self.speed_idx = 0
-        self.speed = SPEED_TIERS[self.speed_idx]
-        self.control.set_speed(self.speed)
+        saved_speed = float(calib.get('grasp_max_speed_deg_s', 15.0))
+        self.control.set_speed(saved_speed)
         box = ttk.Frame(root, padding=12)
         box.pack(fill='both', expand=True)
         ttk.Label(box, text='Grasp calibration', font=('TkDefaultFont', 15, 'bold')).pack(anchor='w')
@@ -73,6 +71,13 @@ class GraspWindow:
                 entry.grid(row=i, column=col_idx, padx=8, pady=2)
                 bucket.append(entry)
         self.fields = self.bolt_fields + self.nut_fields
+        speed_row = len(PARAM_LABELS) + 1
+        ttk.Label(params, text='Max speed (deg/s)').grid(row=speed_row, column=0, sticky='w')
+        self.max_speed_entry = ttk.Entry(params, width=9)
+        self.max_speed_entry.insert(0, str(saved_speed))
+        self.max_speed_entry.grid(row=speed_row, column=1, padx=8, pady=2)
+        ttk.Label(params, text='(shared)').grid(row=speed_row, column=2, sticky='w', padx=8)
+        self.fields.append(self.max_speed_entry)
         row = ttk.Frame(box)
         row.pack(fill='x', pady=8)
         self.start_button = ttk.Button(row, text='Step run', command=self.start, takefocus=False)
@@ -83,9 +88,6 @@ class GraspWindow:
         self.loop_button.pack(side='left', padx=(4, 0))
         self.next_button = ttk.Button(row, text='Next step [Space]', command=self.next_step, state='disabled', takefocus=False)
         self.next_button.pack(side='left', padx=6)
-        self.toggle_button = ttk.Button(row, command=self.toggle, takefocus=False)
-        self.toggle_button.pack(side='left', padx=6)
-        self._speed_label()
         self.release_button = ttk.Button(row, text='Release gripper', command=self.release_gripper, takefocus=False)
         self.release_button.pack(side='left', padx=6)
         self.home_button = ttk.Button(row, text='Home', command=self.go_home, takefocus=False)
@@ -166,9 +168,6 @@ class GraspWindow:
         self.log.see('end')
         self.log.configure(state='disabled')
 
-    def _speed_label(self):
-        self.toggle_button.configure(text=f'Max speed: {self.speed:g} deg/s')
-
     @staticmethod
     def _read_box_params(fields):
         vals = [float(e.get()) for e in fields]
@@ -182,11 +181,11 @@ class GraspWindow:
             'tilt_deg': vals[4],
         }
 
-    def toggle(self):
-        self.speed_idx = (self.speed_idx + 1) % len(SPEED_TIERS)
-        self.speed = SPEED_TIERS[self.speed_idx]
-        self.control.set_speed(self.speed)
-        self._speed_label()
+    def _read_max_speed(self):
+        speed = float(self.max_speed_entry.get())
+        if not math.isfinite(speed) or not (15.0 <= speed <= 60.0):
+            raise ValueError('Max speed must be between 15 and 60 deg/s.')
+        return speed
 
     def _on_space(self, _event=None):
         self.next_step()
@@ -210,6 +209,11 @@ class GraspWindow:
             open_pos = float(self.bolt_fields[3].get())
         except ValueError:
             open_pos = 15.0
+        try:
+            self.control.set_speed(self._read_max_speed())
+        except ValueError as exc:
+            self.line(str(exc) or 'Max speed must be between 15 and 60 deg/s.')
+            return
         self.control.reset()
         self.control.set_step_mode(False)
         self.root.focus_set()
@@ -235,9 +239,11 @@ class GraspWindow:
         try:
             bolt_p = self._read_box_params(self.bolt_fields)
             nut_p = self._read_box_params(self.nut_fields)
-        except ValueError:
-            self.line('Enter valid numbers (positive hover height, gripper open 0-100).')
+            max_speed = self._read_max_speed()
+        except ValueError as exc:
+            self.line(str(exc) or 'Enter valid numbers (positive hover, gripper open 0-100, max speed 15-60 deg/s).')
             return
+        self.control.set_speed(max_speed)
         nut_params = {
             'grasp_z_m': nut_p['grasp_z_mm'] / 1000.0,
             'hover_above_grasp_m': nut_p['hover_above_grasp_mm'] / 1000.0,
@@ -278,14 +284,17 @@ class GraspWindow:
         try:
             bolt_p = self._read_box_params(self.bolt_fields)
             nut_p = self._read_box_params(self.nut_fields)
-        except ValueError:
-            self.line('Cannot save: enter valid numbers (positive hover height, gripper open 0-100).')
+            max_speed = self._read_max_speed()
+        except ValueError as exc:
+            self.line(str(exc) or 'Cannot save: enter valid numbers (positive hover, gripper open 0-100, max speed 15-60 deg/s).')
             return
+        self.control.set_speed(max_speed)
         calib = json.loads(CALIB_PATH.read_text()) if CALIB_PATH.exists() else {}
         calib['grasp_params'] = bolt_p
         calib['nut_grasp_params'] = nut_p
+        calib['grasp_max_speed_deg_s'] = max_speed
         CALIB_PATH.write_text(json.dumps(calib, indent=2) + '\n')
-        self.line(f'Saved grasp_params & nut_grasp_params to {CALIB_PATH.name}')
+        self.line(f'Saved grasp_params, nut_grasp_params & max_speed={max_speed:g} to {CALIB_PATH.name}')
 
     def restore_calib(self):
         if self.worker is not None:
@@ -294,8 +303,6 @@ class GraspWindow:
         calib = json.loads(CALIB_PATH.read_text()) if CALIB_PATH.exists() else {}
         saved_bolts = calib.get('grasp_params', {})
         saved_nuts = calib.get('nut_grasp_params', {})
-        for _, key, bolt_def, nut_def in PARAM_LABELS:
-            pass
         for idx, (_, key, bolt_def, nut_def) in enumerate(PARAM_LABELS):
             b_val = saved_bolts.get(key, bolt_def)
             n_val = saved_nuts.get(key, saved_bolts.get(key, nut_def) if key != 'tilt_deg' else nut_def)
@@ -303,7 +310,11 @@ class GraspWindow:
             self.bolt_fields[idx].insert(0, str(b_val))
             self.nut_fields[idx].delete(0, 'end')
             self.nut_fields[idx].insert(0, str(n_val))
-        self.line('Restored grasp_params & nut_grasp_params.')
+        saved_speed = float(calib.get('grasp_max_speed_deg_s', 15.0))
+        self.max_speed_entry.delete(0, 'end')
+        self.max_speed_entry.insert(0, str(saved_speed))
+        self.control.set_speed(saved_speed)
+        self.line(f'Restored grasp_params, nut_grasp_params & max_speed={saved_speed:g}.')
 
     def stop(self):
         if self.worker is not None and self.worker.is_alive():

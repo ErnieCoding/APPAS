@@ -5,10 +5,16 @@ SO-101 5-DoF kinematics, inverse kinematics, grasp state machine, and Zenoh mani
 ## Entry Points
 
 ### `manipulation_node.py`
-Zenoh manipulation node skeleton serving `appas/manip/pick` and `appas/manip/drop`, coordinating `appas/robot/wrist/snapshot`, `appas/perception/segment`, `appas/robot/arm/state`, and `appas/cmd/arm`.
+Zenoh manipulation node serving:
+- `appas/manip/single_grasp` — runs one grasp cycle (refuses if busy)
+- `appas/manip/grasp_loop` — loops grasps until no valid targets remain (refuses if busy)
+- `appas/manip/home` — moves arm to `home_joints` (refuses if busy)
+- `appas/manip/stop` — priority stop (always accepted, interrupts active grasp/loop and resets deprioritized areas)
+
+Reads `grasp_params`, `nut_grasp_params`, and `grasp_max_speed_deg_s` from `manipulation_calibration/manipulation_calib.json`, and coordinates `appas/robot/wrist/snapshot`, `appas/perception/segment`, `appas/robot/arm/state`, and `appas/cmd/arm`.
 
 ```bash
-uv run python manipulation/manipulation_node.py --prompts screw "hex nut" --confidence 0.5
+uv run python manipulation/manipulation_node.py
 ```
 
 Or via the group launcher:
