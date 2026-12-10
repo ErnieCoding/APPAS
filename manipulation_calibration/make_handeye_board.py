@@ -62,7 +62,8 @@ def main() -> None:
         2,
     )
 
-    pdf_path = OUT_DIR / "handeye_board.pdf"
+    pdf_path = OUT_DIR / "pdfs" / "handeye_board.pdf"
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(canvas).convert("RGB").save(pdf_path, resolution=DPI)
     print(f"Saved {pdf_path} (board {board_w_px}x{board_h_px} px = {COLS*TAG_MM+(COLS-1)*GAP_MM:.0f}x{ROWS*TAG_MM+(ROWS-1)*GAP_MM:.0f} mm)")
 

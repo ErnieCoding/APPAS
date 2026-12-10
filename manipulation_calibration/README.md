@@ -42,13 +42,13 @@ uv run python manipulation_calibration/camera_intrinsics.py --wrist-camera /dev/
 ```
 
 ### 4. `camera_extrinsics.py` (Standalone Hand-Eye Calibration)
-Multi-pose eye-in-hand calibration against the printed `6x4` ArUco GridBoard (`handeye_board.pdf`), with live AX=XB observability checklist and saving `wrist_camera_in_wrist_roll`.
+Multi-pose eye-in-hand calibration against the printed `6x4` ArUco GridBoard (`pdfs/handeye_board.pdf`), with live AX=XB observability checklist and saving `wrist_camera_in_wrist_roll`.
 
 ```bash
 uv run python manipulation_calibration/camera_extrinsics.py --port /dev/ttyACM0 --wrist-camera /dev/video0 --min-tags 6
 ```
 
 ### 5. Printable Targets & Helpers
-- `make_handeye_board.py` → generates `handeye_board.pdf` (`6x4` `DICT_4X4_50`, IDs `16-39`, `32 mm` tag, `8 mm` gap).
-- `make_focus_chart.py` → generates `focus_chart.pdf` (ArUco IDs `42` & `43`).
+- `make_handeye_board.py` → generates `pdfs/handeye_board.pdf` (`6x4` `DICT_4X4_50`, IDs `16-39`, `32 mm` tag, `8 mm` gap).
+- `make_focus_chart.py` → generates `pdfs/focus_chart.pdf` (ArUco IDs `42` & `43`).
 - `focus_meter.py` / `home_calibration.py` / `view_calibration.py` / `speed_calibration.py` → helper modules used by `calibrate.py`.

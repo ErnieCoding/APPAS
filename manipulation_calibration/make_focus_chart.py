@@ -59,6 +59,7 @@ cv2.putText(canvas, "CHECKERBOARD (35px)", (cb_x, cb_y - 20), cv2.FONT_HERSHEY_S
 cv2.putText(canvas, "APPAS LENS FOCUS CALIBRATION CHART", (cx - 430, 95), cv2.FONT_HERSHEY_SIMPLEX, 1.25, 0, 3)
 cv2.putText(canvas, "Focus until center spokes & finest bars are sharp (not gray)", (cx - 470, H - 70), cv2.FONT_HERSHEY_SIMPLEX, 0.9, 0, 2)
 
-pdf_path = OUT_DIR / "focus_chart.pdf"
+pdf_path = OUT_DIR / "pdfs" / "focus_chart.pdf"
+pdf_path.parent.mkdir(parents=True, exist_ok=True)
 Image.fromarray(canvas).convert("RGB").save(pdf_path, resolution=300.0)
 print(f"Saved {pdf_path}")

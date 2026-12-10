@@ -1,7 +1,7 @@
 """Viewing pose + wrist camera ArUco calibration for the SO-101 arm.
 
 Shows a live 640x480 wrist-camera preview with ArUco detection while you pose
-the arm above `focus_chart.pdf`, then runs `solvePnP` on DICT_4X4_50 ArUco tags
+the arm above `pdfs/focus_chart.pdf`, then runs `solvePnP` on DICT_4X4_50 ArUco tags
 using the SO-101 intrinsics from `manipulation_calib.json`.
 """
 import json

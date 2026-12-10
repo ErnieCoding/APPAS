@@ -1,6 +1,6 @@
 """Multi-pose eye-in-hand calibration for `T_wrist_roll_camera` using the 6x4 ArUco GridBoard.
 
-Print `manipulation_calibration/handeye_board.pdf` at 100% scale and keep it flat
+Print `manipulation_calibration/pdfs/handeye_board.pdf` at 100% scale and keep it flat
 and stationary. With torque OFF, move the arm to 12-20 varied poses (sweep
 `wrist_roll`, then tilt/pan in multiple directions) where at least 2 board tags
 are visible, pressing SPACE to capture each pose.
