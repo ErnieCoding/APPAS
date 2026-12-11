@@ -102,6 +102,7 @@ def main():
     p.add_argument("--confidence", type=float, default=0.5, help="default detection threshold")
     p.add_argument("--prompts", nargs="+", default=["screw", "hex nut"], help="default text prompts")
     p.add_argument("--view", action="store_true", help="show the latest segmented frame")
+    p.add_argument("--viz", action="store_true", help="publish the latest segmented frame for the browser dashboard")
     bus.add_zenoh_args(p)
     args = p.parse_args()
 
@@ -113,6 +114,7 @@ def main():
 
     lock = threading.Lock()
     latest = {"vis": None}
+    viz = []                     # dashboard ViewPublisher, once the session is open
     req_queue: queue.Queue = queue.Queue()
 
     def process_query(query):
@@ -134,8 +136,10 @@ def main():
                 "inference_s": round(dt, 3),
                 "detections": [_format_detection(d) for d in dets],
             }
-            if args.view:
+            if args.view or viz:
                 vis = annotate_detections(frame, dets)
+                if viz:
+                    viz[0].put(vis)
                 with lock:
                     latest["vis"] = vis
             query.reply(query.key_expr, bus.dumps(resp))
@@ -160,6 +164,8 @@ def main():
     worker_thread.start()
 
     session = bus.open_session(args)
+    if args.viz:
+        viz.append(bus.ViewPublisher(session, "segmentation", rate=10))
     q = session.declare_queryable(bus.key("perception/segment"), on_segment)
     print(f"segmentation: serving {bus.key('perception/segment')} (Ctrl+C to stop)", flush=True)
 

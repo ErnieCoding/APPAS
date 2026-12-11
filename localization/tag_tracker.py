@@ -1,6 +1,6 @@
 """tag_tracker node: the robot's pose from its tag in the overhead camera.
 
-    python tag_tracker.py [--view]
+    python tag_tracker.py [--view | --viz]
 
 Subscribes  appas/overhead/image
 Publishes   appas/loc/tag_pose  {"stamp" (frame capture time), "x", "y", "theta" (base pose),
@@ -42,6 +42,7 @@ def draw(frame, corners, pose):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--view", action="store_true", help="show a window with the detected tag")
+    p.add_argument("--viz", action="store_true", help="publish that view for the browser dashboard")
     bus.add_zenoh_args(p)
     args = p.parse_args()
 
@@ -66,6 +67,7 @@ def main():
     session = bus.open_session(args)
     sub = session.declare_subscriber(bus.key("overhead/image"), on_image)
     pub = session.declare_publisher(bus.key("loc/tag_pose"))
+    viz = bus.ViewPublisher(session, "tag_tracker") if args.viz else None
 
     last_drift, last_report, seen, frames = 0.0, time.time(), 0, 0
     try:
@@ -93,6 +95,8 @@ def main():
                       + (f" | last pose x {pose['x']:.3f} y {pose['y']:.3f} th {np.degrees(pose['theta']):+.1f} deg"
                          if pose else ""))
                 last_report, seen, frames = time.time(), 0, 0
+            if viz is not None and viz.due():
+                viz.put(draw(frame, corners, pose))
             if args.view:
                 cv2.imshow("tag_tracker", draw(frame, corners, pose))
                 if cv2.waitKey(1) & 0xFF in (ord("q"), 27):

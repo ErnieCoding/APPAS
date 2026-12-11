@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>APPAS Dashboard</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #171b21; --line: #262c35; --text: #e6e9ee; --muted: #8a93a1;
+    --accent: #4ea1ff; --good: #3fbf7f; --bad: #ff6b6b; --warn: #ffb547; --cycle: #b18cff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 10px 16px;
+           border-bottom: 1px solid var(--line); background: var(--panel); }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .5px; }
+  .pill { padding: 4px 10px; border-radius: 999px; font-weight: 600; background: var(--line); text-transform: uppercase;
+          font-size: 12px; letter-spacing: .6px; }
+  .pill.driving, .pill.docking { background: #12395f; color: #9cd0ff; }
+  .pill.grasping { background: #1d4d33; color: #9ff0c4; }
+  .pill.stopped { background: #5a1f1f; color: #ffb3b3; }
+  .pill.idle, .pill.waiting { background: var(--line); color: var(--muted); }
+  .pill.preparing { background: #4d3b12; color: #ffd98a; }
+  #message { color: var(--muted); }
+  .stats { display: flex; gap: 18px; margin-left: auto; flex-wrap: wrap; }
+  .stat { text-align: right; }
+  .stat b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  .buttons { display: flex; gap: 8px; }
+  button { background: var(--line); color: var(--text); border: 1px solid #333b47; border-radius: 6px;
+           padding: 7px 14px; font-weight: 600; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.start { background: #1d4d33; } button.stop { background: #5a1f1f; } button.dock { background: #12395f; }
+  #rec { color: var(--bad); font-weight: 700; display: none; }
+  main { display: grid; grid-template-columns: 1fr 340px; gap: 12px; padding: 12px 16px; }
+  .views { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .view { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+          display: flex; flex-direction: column; min-height: 0; }
+  .view h2 { font-size: 12px; font-weight: 600; margin: 0; padding: 6px 10px; color: var(--muted);
+             text-transform: uppercase; letter-spacing: .6px; display: flex; justify-content: space-between; }
+  .frame { position: relative; height: 38vh; background: #000; }
+  .frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .frame .nosignal { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+                     color: var(--muted); font-size: 13px; }
+  .side { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .card h3 { margin: 0 0 8px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td { padding: 3px 0; } td:last-child { text-align: right; }
+  #events { list-style: none; margin: 0; padding: 0; max-height: calc(76vh - 260px); overflow-y: auto; }
+  #events li { padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  #events time { color: var(--muted); margin-right: 6px; font-variant-numeric: tabular-nums; }
+  #events .good { color: var(--good); } #events .bad { color: var(--bad); }
+  #events .cycle { color: var(--cycle); font-weight: 600; } #events .cmd { color: var(--warn); }
+  .warn { color: var(--warn); } .bad { color: var(--bad); }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  @media (max-width: 700px) { .views { grid-template-columns: 1fr; } .stats { margin-left: 0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>APPAS</h1>
+  <span id="state" class="pill idle">connecting</span>
+  <span id="message"></span>
+  <span id="rec">● REC</span>
+  <div class="stats">
+    <div class="stat"><b id="picked">–</b><span>picked (cycle / total)</span></div>
+    <div class="stat"><b id="elapsed">–</b><span>cycle time</span></div>
+    <div class="stat"><b id="floor">–</b><span>parts on floor</span></div>
+    <div class="stat"><b id="battery">–</b><span>battery</span></div>
+  </div>
+  <div class="buttons">
+    <button class="start" onclick="cmd('start')">Start</button>
+    <button class="stop" onclick="cmd('stop')">Stop</button>
+    <button class="dock" onclick="cmd('dock')">Dock</button>
+    <button onclick="cmd('reset_skipped')">Reset skipped</button>
+  </div>
+</header>
+<main>
+  <section class="views">
+    <div class="view"><h2>Parts on the floor (overhead) <span id="age-parts_mapper"></span></h2>
+      <div class="frame"><img src="/stream/parts_mapper" alt=""><div class="nosignal" id="ns-parts_mapper">no view (parts_mapper --viz)</div></div></div>
+    <div class="view"><h2>Robot tag (overhead) <span id="age-tag_tracker"></span></h2>
+      <div class="frame"><img src="/stream/tag_tracker" alt=""><div class="nosignal" id="ns-tag_tracker">no view (tag_tracker --viz)</div></div></div>
+    <div class="view"><h2>Navigation map <span id="age-navigation"></span></h2>
+      <div class="frame"><img src="/stream/navigation" alt=""><div class="nosignal" id="ns-navigation">no view (navigation_node --viz)</div></div></div>
+    <div class="view"><h2>Wrist camera <span id="age-wrist"></span></h2>
+      <div class="frame"><img src="/stream/wrist" alt=""><div class="nosignal" id="ns-wrist">no wrist camera (robot_node)</div></div></div>
+  </section>
+  <aside class="side">
+    <div class="card"><h3>Now</h3><table id="now"></table></div>
+    <div class="card"><h3>Last cycle</h3><table id="last"><tr><td class="warn">none yet</td></tr></table></div>
+    <div class="card"><h3>Events</h3><ul id="events"></ul></div>
+  </aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const fmtTime = s => s == null ? "–" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const rows = pairs => pairs.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
+
+async function cmd(name) {
+  await fetch("/api/cmd", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({cmd: name})});
+  poll();
+}
+
+async function poll() {
+  let s;
+  try { s = await (await fetch("/api/state")).json(); } catch (e) { $("state").textContent = "dashboard offline"; return; }
+  const t = s.task;
+  if (t && s.now - t.stamp < 3) {
+    $("state").textContent = t.state + (t.auto ? "" : " · paused");
+    $("state").className = "pill " + t.state;
+    $("message").textContent = t.message || "";
+    $("picked").textContent = `${t.picked_cycle ?? "–"} / ${t.picked_total}`;
+    $("elapsed").textContent = fmtTime(t.cycle_elapsed_s);
+    $("floor").textContent = `${t.parts_on_map}` + (t.skipped.length ? ` (${t.skipped.length} skipped)` : "");
+    $("now").innerHTML = rows([
+      ["Cycle", t.cycle], ["Target", t.target ? `part ${t.target.id} (${t.target.x.toFixed(2)}, ${t.target.y.toFixed(2)})` : "–"],
+      ["Ready to pick", t.eligible], ["Navigation", s.nav.state ?? "–"], ["At dock", t.at_dock ? "yes" : "no"],
+      ["Arm fault", t.arm_fault ? `<span class="bad">${t.arm_fault.joint}</span>` : "none"],
+    ]);
+    const c = t.last_cycle;
+    if (c) $("last").innerHTML = rows([
+      ["Dock to dock", fmtTime(c.duration_s)], ["Picked", c.picked], ["Parts at start / added", `${c.n_parts_at_start} / ${c.n_parts_added}`],
+      ["Driving / grasping", `${fmtTime(c.drive_s)} / ${fmtTime(c.grasp_s)}`], ["Distance", `${c.distance_m.toFixed(1)} m`],
+      ["Failed visits / skipped", `${c.failed_visits} / ${c.skipped.length}`], ["Left on floor", c.parts_left],
+    ]);
+  } else {
+    $("state").textContent = "no task_node"; $("state").className = "pill stopped";
+    $("floor").textContent = s.parts;
+  }
+  const r = s.robot;
+  $("battery").innerHTML = r && r.voltage_v ? `<span class="${r.voltage_v < 11.0 ? "bad" : ""}">${r.voltage_v.toFixed(1)} V</span>` : "–";
+  $("rec").style.display = s.recorder ? "inline" : "none";
+  if (s.recorder) $("rec").textContent = `● REC ${s.recorder.trial}`;
+  for (const name of ["parts_mapper", "tag_tracker", "navigation", "wrist"]) {
+    const age = s.streams[name];
+    $("ns-" + name).style.display = age == null || age > 5 ? "flex" : "none";
+    $("age-" + name).textContent = age == null ? "" : age > 5 ? `stale ${Math.round(age)} s` : "";
+  }
+  $("events").innerHTML = s.events.map(e => `<li class="${e.kind}"><time>${e.t}</time>${e.text}</li>`).join("");
+}
+setInterval(poll, 500);
+poll();
+</script>
+</body>
+</html>

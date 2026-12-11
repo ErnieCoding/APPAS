@@ -5,10 +5,13 @@
 Writes data/runs/<trial>/:
   messages.jsonl   one line per message: {"t": arrival time, "key", "data"} for JSON messages,
                    {"t", "key", "meta", "file"?} for images and grids
-  images/          overhead frames, one every --image-period seconds (JPEG)
+  images/          overhead frames, one every --image-period seconds (JPEG), and every annotated
+                   wrist frame from manipulation_node (manip_*.jpg: what each grasp aimed at)
   grids/           occupancy grids as PNG (cell values 0 / 50 / 100)
   trial.json       trial name, condition, note, start/end time, message counts
-Ctrl+C ends the recording. Analyse it with analyze_run.py.
+Other debug views (appas/viz/*) are not stored. Publishes appas/recorder/status every 5 s (the
+dashboard shows it). Ctrl+C ends the recording. Analyse it with analyze_run.py (localization,
+navigation) and analyze_cleanup.py (cleanup cycles, picks, timing).
 """
 import argparse
 import collections
@@ -31,6 +34,8 @@ from common import bus  # noqa: E402
 RUNS = ROOT / "data" / "runs"
 IMAGE_KEYS = {bus.key("overhead/image")}
 GRID_KEYS = {bus.key("map/grid")}
+MANIP_VIEW = bus.key("viz/manipulation")
+VIZ_PREFIX = bus.key("viz/")
 
 
 def main():
@@ -61,7 +66,7 @@ def main():
     stop = threading.Event()
 
     def writer():
-        last_image, n_image, n_grid = 0.0, 0, 0
+        last_image, n_image, n_grid, n_manip = 0.0, 0, 0, 0
         with open(out / "messages.jsonl", "w") as f:
             while not (stop.is_set() and samples.empty()):
                 try:
@@ -70,7 +75,14 @@ def main():
                     continue
                 counts[key] += 1
                 line = {"t": t, "key": key}
-                if key in IMAGE_KEYS:
+                if key == MANIP_VIEW:
+                    name = f"images/manip_{n_manip:05d}.jpg"
+                    (out / name).write_bytes(payload)
+                    line["meta"] = bus.loads(attachment) if attachment else {}
+                    line["file"], n_manip = name, n_manip + 1
+                elif key.startswith(VIZ_PREFIX):
+                    continue
+                elif key in IMAGE_KEYS:
                     line["meta"] = bus.loads(attachment) if attachment else {}
                     if t - last_image >= args.image_period:
                         name = f"images/overhead_{n_image:05d}.jpg"
@@ -94,9 +106,11 @@ def main():
 
     thread = threading.Thread(target=writer)
     thread.start()
+    pub_status = session.declare_publisher(bus.key("recorder/status"))
     print(f"recording to {out}; Ctrl+C to stop")
     try:
         while True:
+            pub_status.put(bus.dumps({"stamp": time.time(), "trial": args.trial, "messages": sum(counts.values())}))
             time.sleep(5)
             print(f"  {sum(counts.values())} messages so far ({len(counts)} keys)")
     except KeyboardInterrupt:

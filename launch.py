@@ -1,6 +1,8 @@
 """Start a group of laptop nodes together; one Ctrl+C stops them all.
 
-    python launch.py run                      everything for a real run (incl. navigation)
+    python launch.py cleanup --view           the full demo: everything below + segmentation,
+                                              manipulation and task_node, dashboard in the browser
+    python launch.py run                      localization, mapping and navigation only
     python launch.py localization             overhead camera, tag tracker, gate, EKF
     python launch.py calibrate                overhead camera + tag tracker (for calibrate_robot.py)
     python launch.py mapping                  overhead camera + parts mapper
@@ -9,7 +11,10 @@
 Options:
     --gate block | dropouts                   experiment gate mode (default: pass everything)
     --period 10 --length 3                    dropouts: hide the tag 3 s out of every 10 s
-    --view                                    open the tag_tracker, parts_mapper and navigation windows
+    --view                                    browser dashboard with every view (http://localhost:8080)
+    --windows                                 the old separate OpenCV windows instead
+    --manual                                  cleanup: wait for Start on the dashboard instead of
+                                              starting as soon as parts are on the floor
     --record TRIAL                            also record everything to data/runs/TRIAL (analyze_run.py)
     --robot-radius 0.25 --standoff 0.25       navigation settings (metres)
     --listen tcp/0.0.0.0:7447                 if the robot can't find the laptop automatically
@@ -39,8 +44,12 @@ NODES = {
     "recorder": "tools/recorder.py",
     "segmentation": "sam3_segmentation/segmentation_node.py",
     "manipulation": "manipulation/manipulation_node.py",
+    "task": "task/task_node.py",
+    "dashboard": "tools/dashboard.py",
 }
 GROUPS = {
+    "cleanup": ["overhead", "tag_tracker", "gate", "ekf", "parts_mapper", "navigation", "segmentation",
+                "manipulation", "task"],
     "run": ["overhead", "tag_tracker", "gate", "ekf", "parts_mapper", "navigation"],
     "localization": ["overhead", "tag_tracker", "gate", "ekf"],
     "calibrate": ["overhead", "tag_tracker"],
@@ -48,6 +57,7 @@ GROUPS = {
     "manipulation": ["segmentation", "manipulation"],
 }
 COLORS = ["36", "33", "35", "32", "34", "31"]
+VIEWS = ("tag_tracker", "parts_mapper", "navigation", "segmentation")
 STOP_TIMEOUT_S = 5.0
 
 
@@ -57,6 +67,8 @@ def commands(args):
     names = list(GROUPS[args.group])
     if args.record:                        # right after the camera, so it records from the start
         names.insert(1, "recorder")
+    if args.view:
+        names.append("dashboard")
     out = []
     for i, name in enumerate(names):
         argv = [sys.executable, "-u", str(ROOT / NODES[name])]
@@ -68,8 +80,10 @@ def commands(args):
             argv += ["--robot-radius", str(args.robot_radius), "--standoff", str(args.standoff)]
         if name == "gate" and args.gate != "pass":
             argv += ["--mode", args.gate, "--period", str(args.period), "--length", str(args.length)]
-        if args.view and name in ("tag_tracker", "parts_mapper", "navigation", "segmentation"):
-            argv.append("--view")
+        if name in VIEWS and (args.view or args.windows):
+            argv.append("--viz" if args.view else "--view")
+        if name == "task" and args.manual:
+            argv.append("--manual")
         if port:      # first node listens for the robot; the rest join it on this machine
             argv += ["--listen", args.listen] if i == 0 else ["--connect", f"tcp/127.0.0.1:{port}"]
         out.append((name, argv))
@@ -90,6 +104,8 @@ def main():
     p.add_argument("--period", type=float, default=10.0)
     p.add_argument("--length", type=float, default=3.0)
     p.add_argument("--view", action="store_true")
+    p.add_argument("--windows", action="store_true")
+    p.add_argument("--manual", action="store_true")
     p.add_argument("--record", metavar="TRIAL")
     p.add_argument("--robot-radius", type=float, default=0.25)
     p.add_argument("--standoff", type=float, default=0.25)

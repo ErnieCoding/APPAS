@@ -8,3 +8,4 @@ __pycache__/
 data/
 manipulation_calibration/manipulation_calib.json
 manipulation_calibration/handeye_sessions/
+demo/

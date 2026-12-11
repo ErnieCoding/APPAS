@@ -112,6 +112,11 @@ def main() -> None:
             }
         else:
             home_data = calibrate_home(robot, cfg.num_read_retries, interactive=True)
+            # Home only measures wrist_roll; keep the other joints' offsets (from refit_handeye.py)
+            home_data["joint_offsets_degrees"] = {
+                **data.get("joint_offsets_degrees", {}),
+                **home_data["joint_offsets_degrees"],
+            }
 
         offsets = home_data["joint_offsets_degrees"]
         if _prompt_skip("View pose", "view_joints" in data):

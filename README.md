@@ -1,4 +1,6 @@
-# APPAS
+# APPAS: Autonomous Parts Picker and Sorter
+
+**Project page: https://erniecoding.github.io/APPAS/** (source in [`website/`](website/))
 
 Autonomous workshop-floor cleanup: a LeKiwi base with an SO-101 arm picks screws and nuts
 off the floor and sorts them into bins on the robot. Nodes talk over [Zenoh](https://zenoh.io);
@@ -12,8 +14,51 @@ all keys start with `appas/`.
 | `mapping/` | `parts_mapper.py`: parts on the floor + occupancy grid; floor map and capture tools | laptop |
 | `calibration/` | camera calibration, floor frame, printable targets | laptop |
 | `navigation/` | `navigation_node.py`: A* planning + path following; `planner.py` | laptop |
-| `tools/` | `robot_client.py`, `nav_goal.py`, `recorder.py`, `analyze_run.py` | laptop |
+| `manipulation/` | `manipulation_node.py`: grasp loop (SO-101 FK/IK, wrist camera) | laptop |
+| `manipulation_calibration/` | arm, wrist-camera and grasp calibration (`manipulation_calib.json`) | Beelink / laptop |
+| `sam3_segmentation/` | `segmentation_node.py`: SAM 3 on the wrist images | laptop (GPU) |
+| `task/` | `task_node.py`: the cleanup mission, dock to parts to dock | laptop |
+| `tools/` | `dashboard.py`, `recorder.py`, `analyze_cleanup.py`, `analyze_run.py`, `robot_client.py`, `nav_goal.py` | laptop |
 | `common/` | shared Zenoh helpers | both |
+
+## Full cleanup demo
+
+1. Beelink: `python robot/robot_node.py --wrist-camera /dev/video0`
+2. Laptop, from the repo root:
+
+   ```bash
+   python launch.py cleanup --view --record demo_1
+   ```
+
+   and open http://localhost:8080. One page shows the overhead parts view, the robot-tag
+   view, the navigation map, the wrist camera (with each grasp's target), the mission status,
+   timers, counts and an event log.
+3. The robot starts by itself once parts have been on the floor for 3 s (`--manual`: wait for
+   **Start**). Each cycle: arm to its driving pose, drive to the nearest part, pick every bolt
+   the wrist camera sees there, repeat, then back to the dock. Parts dropped at any time are
+   picked up: during a cycle they join the queue, after docking they start a new cycle. A part
+   that fails two visits is skipped until it is removed (**Reset skipped** retries it).
+   **Stop** cancels driving or grasping at once; **Dock** stops and drives back to the dock.
+4. Ctrl+C stops everything and closes the recording. Then
+
+   ```bash
+   python tools/analyze_cleanup.py demo_1 --placed 6
+   ```
+
+   (`--placed` = parts you actually put down) writes `data/runs/demo_1/analysis/`:
+   `cleanup.md` (tables: dock-to-dock time, picked, grasp success, driving / grasping time,
+   distance, parts added mid-run and how long they waited), `cleanup.json`,
+   `cleanup_timeline.png` and `cleanup_map.png`. Every annotated grasp frame is in
+   `data/runs/demo_1/images/manip_*.jpg`.
+
+Navigation stops with the part `--standoff` m (default 0.25) in front of the base centre. The
+arm sees and reaches parts about 12-28 cm in front of its base, best around 21 cm, so
+standoff ≈ (base centre to the arm's rotation axis) + 0.17 m. If `analyze_cleanup.py` reports
+visits where nothing was in view, or `part_xy_in_arm_frame_mean` far from x = 0.21 m, adjust it:
+`python launch.py cleanup --view --standoff 0.28`.
+
+To test the software without the robot, give every process `APPAS_PREFIX=<something>`: all
+keys then start with that name instead of `appas/`, so nothing reaches the real robot.
 
 ## Laptop
 

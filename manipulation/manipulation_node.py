@@ -11,6 +11,9 @@ Subscribes
 
 Publishes
   appas/cmd/arm           {"joints": {name: value}}
+  appas/manip/event       {"stamp", "event": "action_start" | "action_done" | "grasp", ...}:
+                          one "grasp" per attempt with "grasped", "label", "part_xy_arm" or "reason"
+  appas/viz/manipulation  the annotated wrist frame of each planning step (for tools/dashboard.py)
 
 Queries
   appas/robot/wrist/snapshot   -> JPEG + {stamp, joints, ...}
@@ -107,7 +110,15 @@ def main():
 
     calib = json.loads(args.calib.read_text())
     session = bus.open_session(args)
-    control = GraspControl(session, calib, emit=lambda msg: print(f"manipulation_node: {msg}", flush=True))
+    pub_event = session.declare_publisher(bus.key("manip/event"))
+    viz = bus.ViewPublisher(session, "manipulation", rate=10)
+    control = GraspControl(session, calib, emit=lambda msg: print(f"manipulation_node: {msg}", flush=True),
+                           on_vis=viz.put)
+
+    def event(name, **data):
+        pub_event.put(bus.dumps({"stamp": time.time(), "event": name, **data}))
+
+    control.on_result = lambda result: event("grasp", **result)
 
     action_lock = threading.Lock()
     active = {"name": None, "thread": None}
@@ -125,6 +136,8 @@ def main():
             active["name"] = name
 
         def runner():
+            event("action_start", action=name, request=req)
+            res = {"ok": False, "error": "no result"}
             try:
                 cur_calib, bolt_args, nut_args, max_speed, target_mode = _load_grasp_settings(args.calib, req)
                 control.calib = cur_calib
@@ -159,10 +172,11 @@ def main():
                     res = {"ok": True, "grasped_count": count}
                 else:
                     res = {"ok": False, "error": f"unknown action {name}"}
-                query.reply(query.key_expr, bus.dumps(res))
             except Exception as e:
-                query.reply(query.key_expr, bus.dumps({"ok": False, "error": str(e)}))
+                res = {"ok": False, "error": str(e)}
             finally:
+                event("action_done", action=name, **res)
+                query.reply(query.key_expr, bus.dumps(res))
                 with action_lock:
                     active["name"] = None
                     active["thread"] = None

@@ -48,7 +48,15 @@ Multi-pose eye-in-hand calibration against the printed `6x4` ArUco GridBoard (`p
 uv run python manipulation_calibration/camera_extrinsics.py --port /dev/ttyACM0 --wrist-camera /dev/video0 --min-tags 6
 ```
 
-### 5. Printable Targets & Helpers
+### 5. `refit_handeye.py` (Re-solve Hand-Eye + Joint Offsets)
+Re-solves `wrist_camera_in_wrist_roll` from a saved `handeye_sessions/` run and also fits constant zero offsets for `shoulder_lift`, `elbow_flex` and `wrist_flex` (saved into `joint_offsets_degrees`, which FK/IK use). Use it when `camera_extrinsics.py` reports a high RMS / board-centre spread: joint zeros a few degrees off the URDF show up there. Needs no robot or LeRobot, so it runs on the laptop. Afterwards `camera_extrinsics.py` uses the fitted offsets too.
+
+```bash
+uv run python manipulation_calibration/refit_handeye.py --dry-run   # newest session, print only
+uv run python manipulation_calibration/refit_handeye.py             # save if RMS <= 7 px
+```
+
+### 6. Printable Targets & Helpers
 - `make_handeye_board.py` → generates `pdfs/handeye_board.pdf` (`6x4` `DICT_4X4_50`, IDs `16-39`, `32 mm` tag, `8 mm` gap).
 - `make_focus_chart.py` → generates `pdfs/focus_chart.pdf` (ArUco IDs `42` & `43`).
 - `focus_meter.py` / `home_calibration.py` / `view_calibration.py` / `speed_calibration.py` → helper modules used by `calibrate.py`.

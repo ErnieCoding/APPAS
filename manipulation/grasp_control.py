@@ -13,6 +13,7 @@ from manipulation.ik import DEFAULT_JOINT_BOUNDS_DEGREES, solve_ik
 from manipulation.kinematics import ARM_JOINTS, forward_kinematics
 from manipulation.manipulation_node import get_wrist_snapshot, segment_frame, send_arm_goal
 
+SHOULDER_PAN_X_M = 0.0388   # shoulder_pan axis in the arm base frame (URDF)
 GRIPPER_OPEN = 85.0
 GRIPPER_CLOSED = 0.0
 ALL_JOINTS = (*ARM_JOINTS, "gripper")
@@ -222,6 +223,7 @@ class GraspControl:
         self._deprioritized_xy: list[tuple[float, float]] = []
         self._arm_state: dict[str, float] | None = None
         self._state_event = threading.Event()
+        self.on_result: Callable[[dict], None] | None = None     # called once per grasp attempt
 
         self._pub_arm = session.declare_publisher(bus.key("cmd/arm"))
         self._sub_arm = session.declare_subscriber(bus.key("robot/arm/state"), self._on_arm_state)
@@ -305,7 +307,10 @@ class GraspControl:
         with self._lock:
             return dict(self._arm_state or {})
 
-    def _move_to(self, target: dict[str, float], label: str, max_speed: float | None = None) -> None:
+    def _move_to(self, target: dict[str, float], label: str, max_speed: float | None = None,
+                 precise: bool = False) -> None:
+        """Smooth (cosine ease-in/out) joint move whose peak speed is the set speed; `precise` moves
+        (hover, refine, drop) also get the steady-state correction afterwards."""
         self._check_stop()
         start = self._get_joints()
         goal = {k: float(target[k]) for k in ALL_JOINTS if k in target}
@@ -317,7 +322,8 @@ class GraspControl:
             speed = self._speed_deg_s
         if max_speed is not None:
             speed = min(speed, max_speed)
-        arm_dur = max_arm_delta / speed if max_arm_delta > 0.0 else 0.0
+        # cosine profile: peak speed is pi/2 x the average, so stretch the duration to keep the peak at `speed`
+        arm_dur = math.pi / 2 * max_arm_delta / speed if max_arm_delta > 0.0 else 0.0
         grip_dur = max_grip_delta / (speed if max_speed is not None else max(speed, 45.0)) if max_grip_delta > 0.0 else 0.0
         duration = max(arm_dur, grip_dur, 0.0)
 
@@ -330,7 +336,7 @@ class GraspControl:
                 elapsed = time.monotonic() - t0
                 if elapsed >= duration:
                     break
-                frac = elapsed / duration
+                frac = 0.5 * (1.0 - math.cos(math.pi * elapsed / duration))     # 0 -> 1, zero speed at both ends
                 cmd = {k: round(start.get(k, goal[k]) + frac * deltas[k], 2) for k in goal}
                 send_arm_goal(self._pub_arm, cmd)
                 time.sleep(dt)
@@ -344,8 +350,29 @@ class GraspControl:
             self._check_stop()
             cur = self._get_joints()
             if max(abs(cur.get(k, goal[k]) - goal[k]) for k in goal) <= 2.5:
-                return
+                break
             time.sleep(0.05)
+        if precise:
+            self._correct_steady_state(goal)
+
+    def _correct_steady_state(self, goal: dict[str, float]) -> None:
+        """Under load the arm joints settle 1-3 deg short of their goals (about 1 cm at the fingertips).
+        Nudge each arm joint's command by its remaining error, capped at `arm_settle_correction_deg`."""
+        cap = self.calib.get("arm_settle_correction_deg")
+        if not cap:
+            return
+        cap = float(cap)
+        arm_goal = {k: goal[k] for k in ARM_JOINTS if k in goal}
+        offset = {k: 0.0 for k in arm_goal}
+        for _ in range(3):
+            self._check_stop()
+            cur = self._get_joints()
+            err = {k: arm_goal[k] - cur.get(k, arm_goal[k]) for k in arm_goal}
+            if max((abs(e) for e in err.values()), default=0.0) <= 0.3:
+                return
+            offset = {k: max(-cap, min(cap, offset[k] + err[k])) for k in arm_goal}
+            send_arm_goal(self._pub_arm, {k: round(arm_goal[k] + offset[k], 2) for k in arm_goal})
+            self._sleep(0.5)
 
     def _plan_from_snapshot(
         self,
@@ -382,11 +409,24 @@ class GraspControl:
         skipped = []
         w, h = frame.shape[1], frame.shape[0]
         margin = 6.0
+        # On the LeKiwi the view pose also sees the robot's own body (bolts, wheels, cables) near the arm base,
+        # and floor beyond the arm's reach (radius from the shoulder_pan axis)
+        min_x = self.calib.get("grasp_min_x_m")
+        max_reach = self.calib.get("grasp_max_reach_m")
         for d in raw_detections:
             x1, y1, x2, y2 = (float(v) for v in d["box"])
             if x1 < margin or y1 < margin or x2 > w - margin or y2 > h - margin:
                 skipped.append("edge")
                 continue
+            if min_x is not None or max_reach is not None:
+                fx, fy = _pixel_to_plane(float(d["centroid"][0]), float(d["centroid"][1]), z_plane, t_bc, self._camera_matrix, self._dist_coeffs)[:2]
+                if min_x is not None and fx < float(min_x):
+                    skipped.append(f"robot body (x={fx * 100:.0f}cm)")
+                    continue
+                reach = math.hypot(fx - SHOULDER_PAN_X_M, fy)
+                if max_reach is not None and reach > float(max_reach):
+                    skipped.append(f"out of reach ({reach * 100:.0f}cm)")
+                    continue
             is_nut = "nut" in str(d.get("label", "")).lower()
             if is_nut:
                 detections.append(d)
@@ -531,8 +571,20 @@ class GraspControl:
         )
         return ik_hover, ik_grasp, (float(p0[0]), float(p0[1])), str(det.get("label", "screw"))
 
-    def _verify_after_lift(self, min_stall_pos: float = 0.8) -> bool:
+    def _report(self, **result) -> None:
+        if self.on_result is None:
+            return
+        with self._lock:
+            gripper = (self._arm_state or {}).get("gripper")
+        try:
+            self.on_result({**result, "gripper": gripper})
+        except Exception as exc:
+            self.emit(f"[report] failed: {exc}")
+
+    def _verify_after_lift(self, min_stall_pos: float | None = None) -> bool:
         """Check after lifting whether the gripper stalled above 0 (holding the bolt)."""
+        if min_stall_pos is None:     # the closed-empty reading depends on the gripper's calibration
+            min_stall_pos = float(self.calib.get("grasp_verify_min_gripper", 0.8))
         cur = self._get_joints()
         grip = float(cur.get("gripper", 0.0))
         held = grip >= min_stall_pos
@@ -591,7 +643,7 @@ class GraspControl:
             tilt_deg = float(nut_params["tilt_deg"])
 
         self._wait_step("Move to hover above bolt")
-        self._move_to({**ik_hover.joints, "gripper": active_open}, "Hover above target", max_speed=30.0)
+        self._move_to({**ik_hover.joints, "gripper": active_open}, "Hover above target", max_speed=30.0, precise=True)
         self._sleep(0.5)
 
         for refine_idx in range(1, 6):
@@ -618,11 +670,11 @@ class GraspControl:
                 self.emit(f"[hover-5] Max refines reached (shift={xy_shift_mm:.1f}mm, max_d={joint_delta:.2f}d)")
                 break
             self._wait_step(f"Refine hover pose ({refine_idx}/5)")
-            self._move_to({**ik_hover.joints, "gripper": active_open}, f"Refine hover {refine_idx}", max_speed=15.0)
+            self._move_to({**ik_hover.joints, "gripper": active_open}, f"Refine hover {refine_idx}", max_speed=15.0, precise=True)
             self._sleep(0.4)
 
         self._wait_step("Drop to grasp height")
-        self._move_to({**ik_grasp.joints, "gripper": active_open}, "Drop to grasp height", max_speed=15.0)
+        self._move_to({**ik_grasp.joints, "gripper": active_open}, "Drop to grasp height", max_speed=15.0, precise=True)
         self._wait_step("Close gripper")
         self._move_to({**ik_grasp.joints, "gripper": GRIPPER_CLOSED}, "Close gripper", max_speed=5.0)
         self._sleep(0.3)
@@ -631,6 +683,7 @@ class GraspControl:
         self._sleep(0.3)
 
         grasped = self._verify_after_lift()
+        self._report(grasped=grasped, label=target_label, part_xy_arm=[round(float(v), 4) for v in bolt_xy])
 
         if not grasped:
             if return_home_on_fail:
@@ -710,7 +763,16 @@ class GraspControl:
                         )
                     else:
                         self.emit(f"Cycle #{cycle} lost target ({exc}); going straight to view.")
+                    self._report(grasped=False, reason=str(exc))
                     go_home_first = False
+                    consecutive_misses += 1
+                except Exception as exc:
+                    if self._stop_event.is_set():
+                        raise
+                    # e.g. IK failure for one target: count it as a miss instead of ending the loop
+                    self.emit(f"Cycle #{cycle} failed ({exc}); trying again from home.")
+                    self._report(grasped=False, reason=str(exc))
+                    go_home_first = True
                     consecutive_misses += 1
                 else:
                     if grasped:

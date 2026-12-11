@@ -1,6 +1,6 @@
 """navigation_node: drives the robot to a goal on the floor.
 
-    python navigation_node.py [--view]
+    python navigation_node.py [--view | --viz]
 
 Subscribes
   appas/loc/pose       robot pose from ekf_node
@@ -241,6 +241,7 @@ def main():
                    help="robot footprint radius incl. the arm in its driving pose, m")
     p.add_argument("--standoff", type=float, default=0.25, help="part distance in front of the base centre, m")
     p.add_argument("--view", action="store_true", help="show the map, path and robot")
+    p.add_argument("--viz", action="store_true", help="publish that view for the browser dashboard")
     bus.add_zenoh_args(p)
     args = p.parse_args()
 
@@ -271,6 +272,7 @@ def main():
             session.declare_subscriber(bus.key("nav/goal"), on_goal)]
     pub_cmd = session.declare_publisher(bus.key("cmd/base_vel"))
     pub_status = session.declare_publisher(bus.key("nav/status"))
+    viz = bus.ViewPublisher(session, "navigation") if args.viz else None
     print(f"navigation_node: robot radius {args.robot_radius:.2f} m, standoff {args.standoff:.2f} m, "
           f"odometry scale v {nav.scale_v:.3f} w {nav.scale_w:.3f}; waiting for goals on {bus.key('nav/goal')}")
 
@@ -287,9 +289,13 @@ def main():
                     print(f"  {nav.state}" + (f": {nav.reason}" if nav.reason else "")
                           + (f" (goal {nav.goal_id})" if nav.goal_id is not None else ""))
                 last_status, last_state = t, nav.state
-            if args.view:
+            if args.view or (viz is not None and viz.due()):
                 goal = None if nav.goal is None else [nav.goal[0], nav.goal[1], nav.goal[2] or 0.0]
-                cv2.imshow("navigation", draw(nav.planner, nav.path, nav.pose, goal, nav.parts))
+                view = draw(nav.planner, nav.path, nav.pose, goal, nav.parts)
+                if viz is not None:
+                    viz.put(view)
+            if args.view:
+                cv2.imshow("navigation", view)
                 if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
                     break
             time.sleep(max(0.0, 1.0 / RATE_HZ - (time.time() - t)))

@@ -4,6 +4,7 @@ All keys are prefixed "appas/". Payload formats:
   - JSON messages: UTF-8 JSON              (dumps / loads)
   - images: JPEG bytes + JSON attachment   (encode_jpeg / decode_jpeg)
   - grids: raw uint8 cells + JSON attachment (encode_grid / decode_grid)
+  - debug views: JPEG on appas/viz/<node>   (ViewPublisher; shown by tools/dashboard.py)
 Every message carries "stamp": the sender's time.time() when the data was produced.
 
 Nodes on the same network find each other automatically (multicast discovery).
@@ -11,12 +12,14 @@ If your network blocks that, start one laptop node with --listen tcp/0.0.0.0:744
 and the robot node with --connect tcp/<laptop-ip>:7447; the other nodes are found through it.
 """
 import json
+import os
+import time
 
 import cv2
 import numpy as np
 import zenoh
 
-PREFIX = "appas"
+PREFIX = os.environ.get("APPAS_PREFIX", "appas")      # override only to test in isolation
 
 
 def key(name):
@@ -75,6 +78,31 @@ def decode_jpeg(payload, attachment):
     """(BGR frame, metadata dict) from a sample's payload and attachment."""
     frame = cv2.imdecode(np.frombuffer(_raw(payload), np.uint8), cv2.IMREAD_COLOR)
     return frame, (loads(attachment) if attachment is not None else {})
+
+
+class ViewPublisher:
+    """A node's debug view as JPEG on appas/viz/<name>, for tools/dashboard.py.
+
+    Call due() before drawing (drawing costs time) and put(frame) to send; at most `rate` frames/s."""
+
+    def __init__(self, session, name, rate=5.0, quality=75, max_width=960):
+        self.pub = session.declare_publisher(key(f"viz/{name}"))
+        self.period, self.quality, self.max_width = 1.0 / rate, quality, max_width
+        self.last = 0.0
+
+    def due(self):
+        return time.time() - self.last >= self.period
+
+    def put(self, frame):
+        now = time.time()
+        if now - self.last < self.period or frame is None:
+            return
+        self.last = now
+        if frame.shape[1] > self.max_width:
+            s = self.max_width / frame.shape[1]
+            frame = cv2.resize(frame, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        payload, attachment = encode_jpeg(frame, self.quality, stamp=now)
+        self.pub.put(payload, attachment=attachment)
 
 
 def encode_grid(grid, **meta):

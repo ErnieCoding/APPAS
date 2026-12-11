@@ -1,6 +1,6 @@
 """parts_mapper node: parts on the floor and an occupancy grid, from the overhead camera.
 
-    python parts_mapper.py [--view]
+    python parts_mapper.py [--view | --viz]
 
 Subscribes
   appas/overhead/image   frames from overhead_camera.py
@@ -100,6 +100,7 @@ def main():
                    help="folder of empty-floor frames (default: data/overhead/empty)")
     p.add_argument("--rate", type=float, default=3.0, help="frames processed per second")
     p.add_argument("--view", action="store_true", help="show a window with the detections")
+    p.add_argument("--viz", action="store_true", help="publish that view for the browser dashboard")
     bus.add_zenoh_args(p)
     args = p.parse_args()
 
@@ -132,6 +133,7 @@ def main():
             session.declare_subscriber(bus.key("map/remove"), on_remove)]
     pub_parts = session.declare_publisher(bus.key("map/parts"))
     pub_grid = session.declare_publisher(bus.key("map/grid"))
+    viz = bus.ViewPublisher(session, "parts_mapper") if args.viz else None
     print(f"parts_mapper: {len(empties)} empty-floor frames; waiting for {bus.key('overhead/image')} ...")
 
     last_grid, last_report, processed = 0.0, time.time(), 0
@@ -189,6 +191,8 @@ def main():
                 print(f"  {processed / (time.time() - last_report):.1f} frames/s | {len(confirmed)} parts | "
                       f"{len(polys)} obstacles | noise {result['noise_sigma']:.4f}")
                 last_report, processed = time.time(), 0
+            if viz is not None and viz.due():
+                viz.put(draw(frame, result, tracker, robot_ids, detector.H))
             if args.view:
                 cv2.imshow("parts_mapper", draw(frame, result, tracker, robot_ids, detector.H))
                 if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
