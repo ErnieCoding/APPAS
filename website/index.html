@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>APPAS: Autonomous Parts Picker and Sorter</title>
+  <meta name="description" content="APPAS (Autonomous Parts Picker and Sorter): a LeKiwi base with an SO-101 arm that finds dropped bolts with an overhead camera, grasps them with SAM 3 and forward kinematics, sorts them into bins on the robot, and returns to its dock. NYU Tandon, ROB-GY 6003.">
+  <meta property="og:title" content="APPAS: Autonomous Parts Picker and Sorter">
+  <meta property="og:url" content="https://erniecoding.github.io/APPAS/">
+  <meta property="og:description" content="A low-cost mobile manipulator that finds, picks up and sorts parts dropped on a workshop floor, dock to dock, and reacts to new parts dropped mid-run.">
+  <meta property="og:image" content="static/videos/teaser.jpg">
+  <meta property="og:type" content="website">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2357068C'/%3E%3Ctext x='16' y='22' font-family='Arial' font-weight='700' font-size='16' text-anchor='middle' fill='white'%3EA%3C/text%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Source+Serif+4:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="static/css/style.css?v=7">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#top" aria-label="NYU Tandon School of Engineering">
+      <img src="static/img/nyu_tandon_white.png" alt="NYU Tandon School of Engineering" width="173" height="27">
+    </a>
+    <nav class="toplinks" aria-label="Sections">
+      <a href="#abstract">Abstract</a>
+      <a href="#system">System</a>
+      <a href="#localization">Method</a>
+      <a href="#demos">Demos</a>
+      <a href="#results">Results</a>
+      <a href="#future">Future work</a>
+      <a href="#citation">Citation</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- ================================================================ hero -->
+  <section class="hero">
+    <div class="container center hero-head">
+      <p class="eyebrow">ROB-GY 6003 Foundations of Robotics · Final Project</p>
+      <h1 class="title"><span class="title-mark">APPAS</span><span class="title-expand"><b>A</b>utonomous <b>P</b>arts <b>P</b>icker <b>a</b>nd <b>S</b>orter</span><span class="title-sub">Workshop floor cleanup with a mobile manipulator</span></h1>
+      <p class="authors">
+        <span>Ernest Saakian</span><span>Edmond Wong</span><span>Enkel Cerri</span>
+      </p>
+      <p class="affil">New York University, Tandon School of Engineering</p>
+      <div class="buttons">
+        <a class="btn" href="static/pdf/APPAS_Final_Presentation.pdf" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h9l5 5v15H6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M14 2v6h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+          Slides
+        </a>
+        <a class="btn" href="https://github.com/ErnieCoding/APPAS" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5z"/></svg>
+          Code
+        </a>
+        <a class="btn" href="#demos">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>
+          Videos
+        </a>
+      </div>
+    </div>
+    <figure class="container wide teaser">
+      <video class="media" src="static/videos/teaser.mp4" poster="static/videos/teaser.jpg" autoplay muted loop playsinline aria-label="APPAS clears three bolts from the floor and returns to its dock, 8x speed"></video>
+      <figcaption>
+        <strong>APPAS clears three bolts from a workshop floor and drives back to its dock, fully autonomously</strong> (8× speed).
+        Top: a third-person view and the overhead camera that localizes the robot and finds the parts.
+        Bottom: the navigation map with the A* plan and the robot's pose, and the wrist camera whose SAM 3 masks guide each grasp.
+      </figcaption>
+    </figure>
+  </section>
+
+  <!-- ================================================================ abstract -->
+  <section id="abstract" class="section">
+    <div class="container narrow">
+      <h2 class="section-title">Abstract</h2>
+      <p class="lead">
+        Workshops collect loose fasteners on the floor: a slip and puncture hazard and lost inventory that nobody wants to pick up by hand.
+        We present <strong>APPAS</strong>, an <strong>A</strong>utonomous <strong>P</strong>arts <strong>P</strong>icker <strong>a</strong>nd <strong>S</strong>orter: a low-cost mobile manipulator that keeps a workshop floor clear on its own.
+        A fixed overhead camera localizes the robot through a fiducial tag and finds new parts against a model of the empty floor.
+        An Extended Kalman Filter fuses that tag with wheel odometry, and an A* planner drives the omni-wheel base to a point within reach of each part.
+        Up close, the wrist camera of a 5-DoF SO-101 arm segments the part with SAM 3 from a text prompt; the mask's principal axis gives the grasp angle,
+        and forward kinematics with a hand-eye calibration place the grasp on the floor. The arm picks the part up, drops it into a bin on the robot, and the robot moves on.
+        A task node runs the whole loop from dock to dock, and because the overhead camera never stops watching, parts dropped mid-run are added to the plan as soon as they land.
+      </p>
+      <p class="lead">
+        On real hardware, all 24 drives in our demonstrations stopped within 1.5&nbsp;cm of their goal, the fused pose stayed within 1&nbsp;cm of the overhead
+        tag while wheel odometry alone drifted by more than 50&nbsp;cm, and the robot cleared three bolts dock to dock in 3&nbsp;min&nbsp;24&nbsp;s. In an 8-minute run it also picked up four parts dropped while it was working.
+        Tuning raised bolt grasp success from 36% to 86%; flat hex nuts remain beyond our gripper.
+      </p>
+    </div>
+  </section>
+
+  <!-- ================================================================ highlights -->
+  <section class="section tint">
+    <div class="container">
+      <div class="stats">
+        <div class="stat"><span class="stat-num">24/24</span><span class="stat-label">drives stopped within 1.5&nbsp;cm of the goal</span></div>
+        <div class="stat"><span class="stat-num">&lt;&nbsp;1&nbsp;cm</span><span class="stat-label">EKF drift over a 500&nbsp;s run, vs. 51.5&nbsp;cm for raw wheel odometry</span></div>
+        <div class="stat"><span class="stat-num">86%</span><span class="stat-label">bolt grasp success after tuning, up from 36%</span></div>
+        <div class="stat"><span class="stat-num">3:24</span><span class="stat-label">three bolts cleared, dock to dock</span></div>
+      </div>
+      <div class="features">
+        <div class="feature">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>
+          <div><h4>Hands-off, dock to dock</h4><p>Press Start: it leaves the dock, clears every part it finds and drives home.</p></div>
+        </div>
+        <div class="feature highlight">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+          <div><h4>Reacts to new parts</h4><p>Parts dropped mid-run join the plan: a trip home is cancelled for them, and a docked robot heads back out.</p></div>
+        </div>
+        <div class="feature">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16l-2 13H6z"/><path d="M9 7V5a3 3 0 0 1 6 0v2"/></svg>
+          <div><h4>Picks and sorts</h4><p>SAM 3 finds the part from a word, the arm grasps it, and it goes into the bin for its class.</p></div>
+        </div>
+        <div class="feature">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+          <div><h4>Everything recorded</h4><p>Every message is logged for analysis, and one browser dashboard shows all views live.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================ system -->
+  <section id="system" class="section">
+    <div class="container">
+      <h2 class="section-title">System</h2>
+      <div class="grid-2 align-center">
+        <figure class="robot-fig">
+          <div class="robot-wrap">
+            <img class="media" src="static/img/robot.jpg" alt="The APPAS robot on its dock: LeKiwi base, SO-101 arm, sorting bins and the robot tag" width="1100" height="1062" loading="lazy">
+            <span class="pin" style="left:70%;top:27%">1</span>
+            <span class="pin" style="left:50%;top:33%">2</span>
+            <span class="pin" style="left:44%;top:55%">3</span>
+            <span class="pin" style="left:78%;top:74%">4</span>
+          </div>
+          <figcaption>The robot on its dock (blue tape).</figcaption>
+        </figure>
+        <div>
+          <ol class="parts-list">
+            <li><strong>SO-101 arm</strong> with a wrist camera: 5-DoF, 3D-printed, hobby servos</li>
+            <li><strong>Two sorting bins</strong>, 3D-printed and mounted next to the arm</li>
+            <li><strong>Robot tag</strong> (ArUco, 7.5&nbsp;cm) on the Beelink mini PC that drives the motors and camera</li>
+            <li><strong>LeKiwi base</strong> with three omni wheels: it can drive and turn at once</li>
+          </ol>
+          <p class="muted">Off the robot: a 1080p overhead camera 2.4&nbsp;m above a 1.2&nbsp;×&nbsp;2.4&nbsp;m arena, and a laptop (RTX&nbsp;3080) running perception,
+            planning and grasping. About ten nodes talk over <a href="https://zenoh.io" target="_blank" rel="noopener">Zenoh</a> publish/subscribe;
+            the robot PC only runs the motors and the wrist camera.</p>
+        </div>
+      </div>
+      <figure class="figure">
+        <img class="media bordered" src="static/img/pipeline.png" alt="APPAS pipeline: localization and navigation, perception and grasping, sorting into bins" width="1600" height="704" loading="lazy">
+        <figcaption><strong>Pipeline.</strong> (1) The overhead camera and wheel odometry give the robot's pose; an occupancy grid and A* bring it to the part.
+          (2) The wrist camera and SAM 3 find the part up close; the grasp pose comes from the mask and forward kinematics.
+          (3) The part's class picks the bin. Then the robot drives to the next part.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================================================================ localization -->
+  <section id="localization" class="section tint">
+    <div class="container">
+      <p class="kicker"><span class="num">1</span> Localization &amp; Navigation</p>
+      <h2 class="section-title">Where is the robot, and where are the parts?</h2>
+
+      <div class="grid-2">
+        <figure class="figure">
+          <img class="media" src="static/img/floor_frame.jpg" alt="Overhead view with the floor frame, a 0.5 m grid, the robot's pose and three bolts" width="1200" height="675" loading="lazy">
+          <figcaption>Overhead view with the world frame from floor tag 0 (x red, y green), a 0.5&nbsp;m grid, the robot's pose and three bolts (yellow).</figcaption>
+        </figure>
+        <div class="prose">
+          <h3>Floor frame from four tags</h3>
+          <p>Four tape-measured ArUco tags define the world frame. A homography fitted to the tags and to checkerboards maps any overhead pixel to a point on the floor,
+            with no lens model: on held-out boards it keeps shape errors under 1.3&nbsp;mm and scale within 2%.</p>
+          <h3>Robot pose from its tag</h3>
+          <p>The robot's tag sits 12.85&nbsp;cm above the floor, so the floor homography alone places it too far from the point under the camera.
+            Scaling positions toward the camera's nadir by <span class="math">k = (H − h)/H = 0.945</span> removes up to ~8&nbsp;cm of error at the arena edge.
+            A spin-in-place calibration finds the 8.5&nbsp;cm offset from the tag to the base center.</p>
+        </div>
+      </div>
+
+      <div class="grid-2 align-center gap-top">
+        <figure class="figure">
+          <svg class="diagram" viewBox="0 0 600 270" role="img" aria-label="Parallax: the tag is h above the floor, seen by a camera at height H; projecting it onto the floor places it too far out">
+            <line x1="20" y1="220" x2="580" y2="220" class="d-floor"/>
+            <text x="24" y="210" class="d-muted">floor</text>
+            <rect x="100" y="22" width="56" height="26" rx="5" class="d-cam"/>
+            <text x="166" y="40" class="d-muted">overhead camera</text>
+            <line x1="128" y1="48" x2="128" y2="220" class="d-dash"/>
+            <text x="120" y="140" text-anchor="end" class="d-muted">H = 2.38 m</text>
+            <rect x="300" y="168" width="64" height="52" class="d-robot"/>
+            <rect x="314" y="162" width="36" height="7" class="d-tag"/>
+            <line x1="292" y1="162" x2="292" y2="220" class="d-dim"/>
+            <line x1="287" y1="162" x2="297" y2="162" class="d-dim"/>
+            <text x="284" y="196" text-anchor="end" class="d-muted">h = 12.85 cm</text>
+            <line x1="128" y1="48" x2="332" y2="162" class="d-ray"/>
+            <line x1="332" y1="162" x2="435.8" y2="220" class="d-ray d-raydash"/>
+            <circle cx="332" cy="220" r="6" class="d-true"/>
+            <circle cx="435.8" cy="220" r="6" class="d-hit"/>
+            <text x="350" y="248" text-anchor="end" class="d-strong">true position</text>
+            <text x="420" y="248" class="d-accent">floor-map estimate</text>
+            <text x="300" y="80" class="d-muted">fix: scale toward the nadir by</text>
+            <text x="300" y="100" class="d-strong">k = (H − h) / H = 0.945</text>
+          </svg>
+          <figcaption>Why the tag needs a height correction: the ray through a raised tag meets the floor beyond the robot.</figcaption>
+        </figure>
+        <figure class="figure">
+          <img class="media" src="static/img/dash_tag.jpg" alt="Live robot-tag detection in the overhead camera with position and heading" width="956" height="502" loading="lazy">
+          <figcaption>Live tag detection on the dashboard: position and heading at 30&nbsp;Hz.</figcaption>
+        </figure>
+      </div>
+
+      <div class="chart-card gap-top">
+        <div class="chart-head">
+          <h3>An EKF fuses wheels and tag: drift stays under 1&nbsp;cm</h3>
+          <p class="muted">Position error against the overhead tag over a 500&nbsp;s cleanup run (4.4&nbsp;m driven). The filter predicts with scale-calibrated wheel odometry
+            (v&nbsp;×&nbsp;0.81, ω&nbsp;×&nbsp;0.77), updates with the tag pose, replays late camera frames in order, and rejects outliers with a χ² gate.</p>
+        </div>
+        <div class="chart-box tall"><canvas id="chart-ekf" aria-label="Line chart of position error over time for raw odometry, calibrated odometry and the EKF"></canvas></div>
+      </div>
+
+      <h3 class="sub gap-top">Mapping and planning</h3>
+      <div class="grid-2">
+        <figure class="figure">
+          <img class="media" src="static/img/dash_parts.jpg" alt="Overhead parts view: green circles are confirmed bolts, the blue outline is the robot" width="957" height="502" loading="lazy">
+          <figcaption>Parts from above: anything new on the empty floor is a part (green, 60–1500&nbsp;mm²) or, if larger, an obstacle; the robot itself (blue) is ignored.
+            Re-aligning each frame cancels 2–3&nbsp;px of camera drift; a part counts after 1&nbsp;s and is kept while the robot hides it.</figcaption>
+        </figure>
+        <figure class="figure">
+          <img class="media" src="static/img/astar_map.png" alt="Occupancy grid with A* plans and the driven path during demo 1" width="1200" height="774" loading="lazy">
+          <figcaption>Demo 1 on the 2&nbsp;cm occupancy grid: A* plans (dashed) to a standoff point 25&nbsp;cm in front of each bolt, and the path the base drove (teal).
+            The dark notch near the dock is the tether cable, treated as an obstacle.</figcaption>
+        </figure>
+      </div>
+      <p class="prose-p">8-connected A* runs on a grid whose obstacles are grown by the robot's radius; the goal is the best of 16 approach angles around the part, and the path is
+        shortened by line-of-sight smoothing. A holonomic controller chases a point 15&nbsp;cm ahead on the path, translating and turning at once, and stops within 2&nbsp;cm and 5°.</p>
+
+      <div class="chart-card gap-top">
+        <div class="chart-head row">
+          <div>
+            <h3>24 of 24 drives stopped within 1.5&nbsp;cm</h3>
+            <p class="muted">Final position error of every drive in the three demos, measured independently by the overhead camera.</p>
+          </div>
+          <div class="mini-stats">
+            <div><b>1.3&nbsp;cm</b><span>mean error</span></div>
+            <div><b>1.0°</b><span>mean heading error</span></div>
+            <div><b>5.2&nbsp;s</b><span>mean drive</span></div>
+          </div>
+        </div>
+        <div class="chart-box"><canvas id="chart-nav" aria-label="Bar chart of final position error per drive with a 2 cm stop tolerance"></canvas></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================ perception -->
+  <section id="perception" class="section">
+    <div class="container">
+      <p class="kicker"><span class="num">2</span> Perception &amp; Grasping</p>
+      <h2 class="section-title">SAM 3: give it a word, get a mask for every part</h2>
+      <p class="prose-p">From 2.4&nbsp;m a bolt spans about 10 pixels, too few to classify, so the overhead camera only finds candidates. Once the robot stops in front of one,
+        the wrist camera sees it up close and SAM 3 segments it from the prompts “screw” and “hex nut”, returning a mask, a box, a class and a score for each part.</p>
+      <div class="grid-2 align-center">
+        <figure class="figure"><img class="media" src="static/img/sam_input.jpg" alt="Test photo with four screws and three hex nuts" width="900" height="676" loading="lazy"><figcaption>Input: test photo.</figcaption></figure>
+        <figure class="figure"><img class="media" src="static/img/sam_output.jpg" alt="SAM 3 masks: screws in green, hex nuts in blue" width="900" height="720" loading="lazy"><figcaption>Output: a mask and class per part.</figcaption></figure>
+      </div>
+      <h3 class="sub gap-top">Two mistakes, two fixes</h3>
+      <div class="grid-3">
+        <figure class="figure"><img class="media" src="static/img/sam_mistake1.jpg" alt="Mistake 1: six nuts detected, screw heads counted as nuts" width="900" height="572" loading="lazy">
+          <figcaption><span class="tag bad">Mistake 1</span> 6 nuts found, only 3 real: screw heads counted as nuts. <b>Fix:</b> drop a part whose box sits inside a bigger box.</figcaption></figure>
+        <figure class="figure"><img class="media" src="static/img/sam_mistake2.jpg" alt="Mistake 2: a real nut next to a screw was deleted" width="900" height="572" loading="lazy">
+          <figcaption><span class="tag bad">Mistake 2</span> Caused by fix 1: a real nut next to a screw was deleted. <b>Fix:</b> compare the masks, not the boxes.</figcaption></figure>
+        <figure class="figure"><img class="media" src="static/img/sam_final.jpg" alt="Final result: four screws and three hex nuts" width="900" height="572" loading="lazy">
+          <figcaption><span class="tag good">Final</span> 4/4 screws and 3/3 hex nuts on the close test.</figcaption></figure>
+      </div>
+
+      <h2 class="section-title gap-top-lg">From a mask to a grasp</h2>
+      <div class="grid-3 align-start">
+        <figure class="figure"><img class="media contain white" src="static/img/pca.png" alt="Principal axes of a point cloud" width="602" height="459" loading="lazy">
+          <figcaption><b>Principal axes.</b> Each mask pixel is a point; the covariance's long eigenvector is the bolt axis, and the jaws close across it.
+            A bolt must be elongated (aspect ≥ 1.3) and a nut round, so wrong masks are thrown out.</figcaption></figure>
+        <figure class="figure"><img class="media" src="static/img/aim_2.jpg" alt="Wrist camera frame with the bolt axis in cyan and the jaw axis in green" width="640" height="480" loading="lazy">
+          <figcaption><b>On the robot.</b> A real wrist frame from demo 1: bolt axis (cyan) and jaw axis (green). The grasp point is projected onto the floor
+            with the wrist camera pose from forward kinematics.</figcaption></figure>
+        <figure class="figure"><img class="media" src="static/img/handeye_board.jpg" alt="SO-101 arm viewing an ArUco calibration board" width="900" height="675" loading="lazy">
+          <figcaption><b>Hand-eye calibration.</b> 18 arm poses viewing an ArUco board: the board in the camera (PnP) and the wrist in the base (FK), solved by least squares.</figcaption></figure>
+      </div>
+
+      <div class="grid-2 gap-top">
+        <div class="chart-card">
+          <div class="chart-head"><h3>Fitting joint offsets halved the calibration error</h3>
+            <p class="muted">Solving only the camera mount left 9&nbsp;px of error; also fitting constant joint offsets (the elbow read 5.8° off) brought it to 4.9&nbsp;px.
+              A tape measure agrees: the floor is predicted 8.7&nbsp;cm below the arm base, measured 8.3–8.5&nbsp;cm.</p></div>
+          <div class="chart-box"><canvas id="chart-handeye" aria-label="Grouped bar chart of calibration error before and after fitting joint offsets"></canvas></div>
+        </div>
+        <div>
+          <h3>Aim from above, re-aim up close, then descend</h3>
+          <div class="filmstrip">
+            <figure><img src="static/img/aim_0.jpg" alt="View pose" width="640" height="480" loading="lazy"><figcaption>View pose</figcaption></figure>
+            <figure><img src="static/img/aim_1.jpg" alt="Close-up 1" width="640" height="480" loading="lazy"><figcaption>Close-up 1</figcaption></figure>
+            <figure><img src="static/img/aim_2.jpg" alt="Close-up 2" width="640" height="480" loading="lazy"><figcaption>Close-up 2</figcaption></figure>
+            <figure><img src="static/img/aim_3.jpg" alt="Close-up 3, aligned" width="640" height="480" loading="lazy"><figcaption class="good-text">Aligned</figcaption></figure>
+          </div>
+          <ul class="ticks">
+            <li><b>Re-aim up to 5×:</b> segment again from close up until the target moves less than 3&nbsp;mm.</li>
+            <li><b>Bolts roll:</b> vibration moves parts, so the arm tracks instead of trusting one image.</li>
+            <li><b>Arm sag:</b> joints settle 1–3° short under load (~1&nbsp;cm at the fingertips); a small correction after each precise move removes it.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="grid-2 gap-top">
+        <div class="chart-card">
+          <div class="chart-head"><h3>Tuning took bolt grasps from 36% to 86%</h3>
+            <p class="muted">Every grasp attempt during our tuning session (23 in total), grouped by stage.</p></div>
+          <div class="chart-box"><canvas id="chart-tuning" aria-label="Bar chart of grasp success at three tuning stages"></canvas></div>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head"><h3>What made grasps fail</h3>
+            <p class="muted">The 12 misses while tuning, by cause; each cause got a fix.</p></div>
+          <div class="chart-box"><canvas id="chart-fail" aria-label="Horizontal bar chart of missed grasps by cause"></canvas></div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="fix-table">
+          <thead><tr><th>Cause</th><th>Fix</th></tr></thead>
+          <tbody>
+            <tr><td>The robot's own bolts and wheels detected as parts</td><td>Ignore anything within 12&nbsp;cm of the arm base</td></tr>
+            <tr><td>The gripper bumped the bolt while aiming</td><td>Hover higher: 35 → 65&nbsp;mm</td></tr>
+            <tr><td>Arm sag at full reach</td><td>Reach limit of 26&nbsp;cm plus a joint correction</td></tr>
+            <tr><td>Jaws closed just above the bolt</td><td>Grasp height re-tuned (final: −67&nbsp;mm in the arm frame)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="profile">
+        <span class="profile-title">Final bolt profile</span>
+        <span><b>−67&nbsp;mm</b> grasp height</span>
+        <span><b>65&nbsp;mm</b> hover above grasp</span>
+        <span><b>15/100</b> gripper opening</span>
+        <span><b>2°</b> radial tilt</span>
+        <span><b>40&nbsp;°/s</b> max joint speed, cosine-eased</span>
+      </div>
+      <p class="note"><b>Hex nuts were left out of the demos.</b> A flat nut is 5&nbsp;mm tall and only ~12&nbsp;px wide from the view pose, and with a tilted approach the finger edges reach the floor before the nut.</p>
+    </div>
+  </section>
+
+  <!-- ================================================================ sorting + mission -->
+  <section id="sorting" class="section tint">
+    <div class="container">
+      <p class="kicker"><span class="num">3</span> Sorting into Bins</p>
+      <h2 class="section-title">Every grasped part goes into the bin for its class</h2>
+      <div class="grid-sidebar">
+        <figure class="figure"><img class="media" src="static/img/bins.jpg" alt="Bolts in the robot's sorting bin" width="700" height="804" loading="lazy"><figcaption>Bolts in the bin after a run.</figcaption></figure>
+        <div>
+          <div class="steps">
+            <div class="step"><span class="num">1</span><h4>Verify</h4><p>After lifting, the gripper must stall on the part (reading ≥ 3) instead of closing empty (1.2).</p></div>
+            <div class="step"><span class="num">2</span><h4>Choose a bin</h4><p>Bolt or nut, from the SAM 3 class.</p></div>
+            <div class="step"><span class="num">3</span><h4>Drop</h4><p>Move to the taught bin pose, open, and return to the driving pose: about 30&nbsp;s.</p></div>
+          </div>
+          <h3 class="sub gap-top">One task node runs the cleanup</h3>
+          <p>A task node leaves the dock, drives to the nearest part, grasps everything the wrist camera can see from there, moves on, and returns to the dock.
+            A part that fails two visits is skipped until it is removed. A recorder logs every message, which is where the numbers on this page come from,
+            and a browser dashboard shows every view live.</p>
+          <div class="callout">
+            <h4>The floor can change at any time</h4>
+            <p>The overhead camera keeps mapping the floor during the whole run. When a new part appears, the task node adds it to the plan:</p>
+            <ul class="ticks">
+              <li><b>While cleaning:</b> it is picked up in the same cycle (demo&nbsp;3: four parts dropped mid-run).</li>
+              <li><b>On the way home:</b> the dock trip is cancelled and the robot replans to the part (demo&nbsp;2).</li>
+              <li><b>Already docked:</b> a new cycle starts on its own.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <figure class="figure gap-top">
+        <img class="media bordered" src="static/img/dashboard.jpg" alt="Browser dashboard: overhead parts view, robot tag view, navigation map, wrist camera and event log" width="1600" height="760" loading="lazy">
+        <figcaption><strong>Mission dashboard</strong> during demo 1: parts on the floor, robot tag, A* map, wrist camera, mission state and a live event log, with Start / Stop / Dock controls.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ================================================================ demos -->
+  <section id="demos" class="section">
+    <div class="container">
+      <p class="kicker"><span class="num">4</span> Results</p>
+      <h2 class="section-title">Demonstrations on the real robot</h2>
+      <p class="prose-p">Each video shows a full run from dock to dock, with no human in the loop. The third-person view is synchronized with what the robot sees and plans: the overhead camera, the navigation map with the A* plan, and the wrist camera.</p>
+
+      <article class="demo">
+        <div class="demo-head">
+          <h3>Demo 1 · Three bolts, dock to dock in 3&nbsp;min&nbsp;24&nbsp;s</h3>
+          <span class="speed">4× speed</span>
+        </div>
+        <video class="media lazy-video" data-src="static/videos/demo1_main.mp4" poster="static/videos/demo1_main.jpg" muted loop playsinline controls preload="none"></video>
+        <div class="chips"><span>3/3 bolts picked and sorted</span><span>3/3 grasps on the first try</span><span>3.7&nbsp;m driven in 4 drives</span></div>
+      </article>
+
+      <article class="demo">
+        <div class="demo-head">
+          <h3>Demo 2 · Five bolts, plus one dropped while it headed home</h3>
+          <span class="speed">6× speed</span>
+        </div>
+        <video class="media lazy-video" data-src="static/videos/demo2_replan.mp4" poster="static/videos/demo2_replan.jpg" muted loop playsinline controls preload="none"></video>
+        <div class="chips"><span class="chip-accent">Bolt dropped on the way home: dock trip cancelled and replanned</span><span>5 bolts in one cycle (6&nbsp;min&nbsp;56&nbsp;s)</span><span>Slow grasps re-aimed before the descent</span></div>
+      </article>
+
+      <article class="demo">
+        <div class="demo-head">
+          <h3>Demo 3 · Parts dropped mid-run and failed grasps, all recovered</h3>
+          <span class="speed">6× speed</span>
+        </div>
+        <video class="media lazy-video" data-src="static/videos/demo3_recovery.mp4" poster="static/videos/demo3_recovery.jpg" muted loop playsinline controls preload="none"></video>
+        <div class="chips"><span class="chip-accent">4 parts dropped during the run, all picked up</span><span>3 failed grasps, recovered by trying again</span><span>7 picks in one 8&nbsp;min&nbsp;20&nbsp;s cycle</span></div>
+        <div class="chart-card gap-top-sm">
+          <div class="chart-head row">
+            <div>
+              <h3>New parts kept arriving; the robot kept up</h3>
+              <p class="muted">Parts on the floor during demo&nbsp;3, as seen by the overhead camera. The run started with two bolts; four more were dropped while it worked.
+                Each joined the plan and was picked up before the robot returned to its dock.</p>
+            </div>
+            <div class="mini-stats">
+              <div><b>2 + 4</b><span>parts at start + dropped</span></div>
+              <div><b>0</b><span>left on the floor</span></div>
+            </div>
+          </div>
+          <div class="chart-box"><canvas id="chart-demo3" aria-label="Step chart of parts on the floor over time in demo 3, with markers where parts were dropped and picked"></canvas></div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- ================================================================ results -->
+  <section id="results" class="section tint">
+    <div class="container">
+      <h2 class="section-title">Where the time goes</h2>
+      <div class="grid-2 align-center">
+        <div class="chart-card">
+          <div class="chart-head"><h3>Driving is quick; grasping is about 90% of a cleanup</h3>
+            <p class="muted">Dock-to-dock time of each demo, from the recorded task events.</p></div>
+          <div class="chart-box"><canvas id="chart-time" aria-label="Stacked bar chart of driving and grasping time per demo"></canvas></div>
+        </div>
+        <div class="table-wrap">
+          <table class="results-table">
+            <thead><tr><th></th><th>Demo 1</th><th>Demo 2</th><th>Demo 3</th></tr></thead>
+            <tbody>
+              <tr><td>Parts picked</td><td>3</td><td>5</td><td>7</td></tr>
+              <tr><td>Parts added mid-run</td><td>0</td><td>1</td><td>4</td></tr>
+              <tr><td>Dock to dock</td><td>3:24</td><td>6:56</td><td>8:20</td></tr>
+              <tr><td>Driving</td><td>24&nbsp;s</td><td>36&nbsp;s</td><td>33&nbsp;s</td></tr>
+              <tr><td>Grasping and sorting</td><td>180&nbsp;s</td><td>380&nbsp;s</td><td>466&nbsp;s</td></tr>
+              <tr><td>Distance driven</td><td>3.7&nbsp;m</td><td>6.2&nbsp;m</td><td>5.6&nbsp;m</td></tr>
+              <tr><td>Time per part</td><td>68&nbsp;s</td><td>83&nbsp;s</td><td>71&nbsp;s</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================ conclusion -->
+  <section id="conclusion" class="section">
+    <div class="container">
+      <h2 class="section-title">Conclusion</h2>
+      <p class="prose-p">APPAS shows that a low-cost mobile manipulator can keep a workshop floor clear without a human in the loop. A fixed overhead camera, a tag and an EKF give
+        centimeter-level localization; A* and a holonomic controller bring the robot within reach of each part; and an open-vocabulary segmenter with a carefully calibrated
+        5-DoF arm turns a wrist image into a grasp. Most of the difficulty sat in the details: a raised tag that needs a height correction, joint offsets that a
+        camera-only calibration cannot absorb, an arm that sags at full reach, and a robot that mistakes its own hardware for parts.</p>
+      <div class="grid-2 cards">
+        <div class="card good"><h4>What worked</h4><ul><li>Centimeter-level localization and navigation</li><li>Bolts cleaned dock to dock, fully autonomously</li><li>Parts dropped mid-run are noticed, planned for and picked up</li></ul></div>
+        <div class="card bad"><h4>What didn't</h4><ul><li>Hex nuts: too flat and too small in view</li><li>About a minute per grasp: careful, slow moves and extra re-scans</li><li>The gripper check cannot see a part dropped after lifting</li></ul></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================ future work -->
+  <section id="future" class="section tint">
+    <div class="container">
+      <h2 class="section-title">Improvements and future work</h2>
+      <p class="prose-p">Grasping is where APPAS spends its time and where it fails, so most of what we would change is there.</p>
+      <div class="grid-3 future">
+        <div class="fcard">
+          <span class="num">1</span>
+          <h3>Co-design grasping and calibration</h3>
+          <p>Grasping was developed on a separate arm without the mobile base. On the robot, the arm had different joint offsets, sat at a different height above the floor,
+            and saw the robot's own body, so the hand-eye calibration and the grasp tuning had to be redone at the end.</p>
+          <p class="next"><b>Next:</b> develop grasping on the final robot from day one, and treat calibration and grasp tuning as one loop: calibrate, test grasps, refit.</p>
+        </div>
+        <div class="fcard">
+          <span class="num">2</span>
+          <h3>A leaner state machine</h3>
+          <p>During a grasp loop the arm kept re-scanning its view for more parts even when none were left, adding time to every visit. Grasping and sorting
+            already take about 90% of a cleanup.</p>
+          <p class="next"><b>Next:</b> use the overhead map to know how many parts a visit should find, end the loop once they are picked, and skip re-aims when the first estimate is confident.</p>
+        </div>
+        <div class="fcard">
+          <span class="num">3</span>
+          <h3>More reliable part detection</h3>
+          <p>SAM 3 needs no training, but its masks depend on the lighting, and it finds hex nuts only with low confidence.</p>
+          <p class="next"><b>Next:</b> compare other segmentation methods, such as a detector fine-tuned on our parts, and add a light on the wrist so images look the same anywhere on the floor.</p>
+        </div>
+      </div>
+      <h3 class="sub gap-top">Also on the list</h3>
+      <ul class="ticks">
+        <li>New fingers or suction for flat parts like hex nuts.</li>
+        <li>A grasp check that notices a part slipping out after the lift.</li>
+        <li>Battery power and more overhead cameras for larger floors.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ================================================================ team + citation -->
+  <section id="team" class="section">
+    <div class="container">
+      <h2 class="section-title">Team</h2>
+      <div class="team">
+        <div class="person"><span class="avatar">ES</span><div><b>Ernest Saakian</b><span>Localization, navigation and system integration</span></div></div>
+        <div class="person"><span class="avatar">EW</span><div><b>Edmond Wong</b><span>Manipulation: kinematics, calibration and grasping</span></div></div>
+        <div class="person"><span class="avatar">EC</span><div><b>Enkel Cerri</b><span>Perception: SAM 3 segmentation</span></div></div>
+      </div>
+      <p class="muted center small">ROB-GY 6003 Foundations of Robotics, NYU Tandon School of Engineering, Fall 2026.</p>
+    </div>
+  </section>
+
+  <section id="citation" class="section tint">
+    <div class="container narrow">
+      <h2 class="section-title">Citation</h2>
+      <div class="bibtex">
+        <button class="copy" type="button" data-copy="bibtex-text">Copy</button>
+<pre id="bibtex-text">@misc{saakian2026appas,
+  title  = {APPAS: An Autonomous Parts Picker and Sorter for Workshop Floor Cleanup},
+  author = {Saakian, Ernest and Wong, Edmond and Cerri, Enkel},
+  year   = {2026},
+  note   = {ROB-GY 6003 Foundations of Robotics course project,
+            NYU Tandon School of Engineering},
+  url    = {https://erniecoding.github.io/APPAS/}
+}</pre>
+      </div>
+      <h3 class="sub gap-top">References</h3>
+      <ol class="refs">
+        <li>P. Liu et al., “OK-Robot: What Really Matters in Integrating Open-Knowledge Models for Robotics,” arXiv:2401.12202, 2024.</li>
+        <li>N. Carion et al., “SAM 3: Segment Anything with Concepts,” Meta AI, 2025.</li>
+        <li>A. Kirillov et al., “Segment Anything,” ICCV, 2023.</li>
+        <li>R. Cadene et al., “LeRobot: State-of-the-art Machine Learning for Real-World Robotics in PyTorch,” 2024.</li>
+        <li>S. Thrun, W. Burgard, D. Fox, <i>Probabilistic Robotics</i>, MIT Press, 2005.</li>
+        <li>T. Moore, D. Stouch, “A Generalized Extended Kalman Filter Implementation for the Robot Operating System,” IAS-13, 2014.</li>
+        <li>S. Garrido-Jurado et al., “Automatic generation and detection of highly reliable fiducial markers under occlusion,” <i>Pattern Recognition</i>, 2014.</li>
+        <li>R. Y. Tsai, R. K. Lenz, “A new technique for fully autonomous and efficient 3D robotics hand/eye calibration,” <i>IEEE T-RA</i>, 1989.</li>
+        <li>A. Elfes, “Using occupancy grids for mobile robot perception and navigation,” <i>Computer</i>, 1989.</li>
+        <li>P. E. Hart, N. J. Nilsson, B. Raphael, “A formal basis for the heuristic determination of minimum cost paths,” <i>IEEE T-SSC</i>, 1968.</li>
+        <li>J. Wu et al., “TidyBot: Personalized robot assistance with large language models,” <i>Autonomous Robots</i>, 2023.</li>
+      </ol>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="container footer-inner">
+    <img src="static/img/nyu_tandon_white.png" alt="NYU Tandon School of Engineering" width="173" height="27">
+    <p>© 2026 Ernest Saakian, Edmond Wong, Enkel Cerri. Page layout inspired by research project pages such as
+      <a href="https://ok-robot.github.io/" target="_blank" rel="noopener">OK-Robot</a> and <a href="https://dobb-e.com/" target="_blank" rel="noopener">Dobb·E</a>.</p>
+  </div>
+</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="static/js/data.js?v=7"></script>
+<script src="static/js/main.js?v=7"></script>
+</body>
+</html>
